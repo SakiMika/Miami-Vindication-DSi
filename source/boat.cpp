@@ -8,7 +8,6 @@ namespace {
 
 constexpr float kPi = 3.1415926536f;
 constexpr float kWorldFixed = 4096.0f / 3200;
-constexpr float kHalfLength = 466;
 
 }  // namespace
 
@@ -26,10 +25,36 @@ bool Boat::load() {
 }
 
 void Boat::reset() {
-    // On the water off the western beach, parallel to its shoreline.
-    position = {-12250, 150, 0, 0};
+    position = {};
     speed = rudder = 0;
-    boarded = false;
+    boarded = placed = false;
+    halfLength = 466;
+    variantId = Roster::kNone;
+    visual = nullptr;
+}
+
+bool Boat::assignSpawn(const City& city, const SpawnMap& spawns, Roster::Id id) {
+    if (boarded) return false;
+    if (id == Roster::kNone && placed &&
+        streetDistanceSquared(position, city.player()) < 6100 * 6100) return true;
+    const auto choice = spawns.nearest(city.player(), Roster::Kind::Boat, 500, 5500, false, id,
+        [&](const SpawnMap::Point&, StreetPosition& p, Roster::Id) {
+            return city.placeOnWater(p, 90);
+        });
+    if (!choice.point) {
+        if (id == Roster::kNone) reset();
+        return false;
+    }
+    position = choice.position;
+    variantId = choice.asset;
+    placed = true;
+    speed = rudder = 0;
+    return true;
+}
+
+void Boat::appearance(const Roster::Model* model) {
+    visual = model;
+    if (model) halfLength = std::clamp(model->radius() * .88f, 105.0f, 710.0f);
 }
 
 bool Boat::aroundHull(const StreetPosition& point, float side, float length) const {
@@ -39,16 +64,18 @@ bool Boat::aroundHull(const StreetPosition& point, float side, float length) con
 }
 
 bool Boat::inReach(const StreetPosition& swimmer) const {
-    return !boarded && aroundHull(swimmer, 268, kHalfLength + 144);
+    return placed && !boarded && std::abs(swimmer.height - position.height) < 150 &&
+           aroundHull(swimmer, 268, halfLength + 144);
 }
 
 bool Boat::blocksSwimmer(const StreetPosition& swimmer) const {
-    return !boarded && aroundHull(swimmer, 133, kHalfLength + 18);
+    return placed && !boarded && std::abs(swimmer.height - position.height) < 100 &&
+           aroundHull(swimmer, 133, halfLength + 18);
 }
 
 bool Boat::placeHull(const City& city, StreetPosition& candidate) const {
     if (!city.placeOnWater(candidate, 116)) return false;
-    for (float longitudinal : {-365.0f, 365.0f}) {
+    for (float longitudinal : {-halfLength * .78f, halfLength * .78f}) {
         auto edge = streetOffset(candidate, 0, longitudinal);
         if (!city.placeOnWater(edge, 108)) return false;
     }
@@ -70,12 +97,12 @@ bool Boat::board(City& city) {
 }
 
 bool Boat::disembark(City& city) {
-    for (auto swimmer : {streetOffset(position, -205, seat[1]), streetOffset(position, 205, seat[1]),
-                         streetOffset(position, 0, -kHalfLength - 91)}) {
+    const auto& chair = visual ? visual->riderOffset() : seat;
+    for (auto swimmer : {streetOffset(position, -205, chair[1]), streetOffset(position, 205, chair[1]),
+                         streetOffset(position, 0, -halfLength - 91)}) {
         if (!city.placeOnWater(swimmer, 26)) continue;
         city.setWaterPlayer(swimmer, true);
-        boarded = false;
-        speed = rudder = 0;
+        abandon();
         return true;
     }
     return false;
@@ -106,7 +133,8 @@ void Boat::drive(City& city, unsigned held) {
 }
 
 bool Boat::visible(const City& city, const StreetCamera& camera) {
-    return boarded || (streetVisible(camera, position, 580, 11500) && city.placeOnWater(position, 24));
+    distant = !boarded && streetDistanceSquared(position, {camera.x, camera.y}) > 2700 * 2700;
+    return visual && placed && (boarded || (streetVisible(camera, position, 580, 11500) && city.placeOnWater(position, 24)));
 }
 
 bool Boat::moving() const {
@@ -122,18 +150,25 @@ float Boat::bob(unsigned frame) const {
 }
 
 StreetPosition Boat::rider(unsigned frame) const {
-    auto pose = streetOffset(position, seat[0], seat[1]);
-    pose.height += seat[2] + bob(frame);
+    const auto& chair = visual ? visual->riderOffset() : seat;
+    auto pose = streetOffset(position, chair[0], chair[1]);
+    pose.height += chair[2] + bob(frame);
     return pose;
 }
 
 StreetPosition Boat::wake() const {
     auto movingDirection = position;
     if (reversing()) movingDirection.yaw += kPi;
-    return streetOffset(movingDirection, 0, -kHalfLength - 24);
+    return streetOffset(movingDirection, 0, -halfLength - 24);
 }
 
 void Boat::draw(int originX, int originY, unsigned frame) const {
+    if (visual) {
+        auto p = position;
+        p.height += bob(frame);
+        visual->draw(p, originX, originY, 48, distant, 0, frame * .21f);
+        return;
+    }
     glPushMatrix();
     glTranslatef32(std::lround((position.x - originX) * kWorldFixed),
                    std::lround((position.height + bob(frame)) * kWorldFixed),

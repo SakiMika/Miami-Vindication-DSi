@@ -3,6 +3,8 @@ const path = require('node:path');
 const {encodeTextures, materials, planWorldTextures} = require('./city-textures.cjs');
 const {readCityLod, readOceanLod} = require('./read-city-lod.cjs');
 const {bakeMinimap} = require('./minimap.cjs');
+const {origin: center} = require('./world-origin.cjs');
+const {loadModel, transformModelPoint} = require('./roster-bdae.cjs');
 
 const [archivePath, lodPath, output, atlasPath] = process.argv.slice(2);
 if (!archivePath || !lodPath || !output || !atlasPath) {
@@ -82,7 +84,6 @@ function readMaterials(bdae) {
 }
 
 // Coordinates in the source are centimetres, with Z up.
-const center = [-59800, -14500, 186];
 const grid = {x: -42000, y: -56000, columns: 30, rows: 27, side: 6400};
 const heading = 2 * Math.PI / 3;
 const tileWidth = 800;
@@ -133,6 +134,23 @@ function readLodPayload(filename) {
 }
 const lod = readCityLod(readLodPayload(lodPath));
 const ocean = readOceanLod(readLodPayload(path.join(atlasPath, 'ocean_lo.bdae')));
+const inland = loadModel(atlasPath, 'miami_water');
+const waters = [ocean];
+for (const [label, material, texture] of [['swamp', 78, 'swamp_water.tga'], ['pond', 79, 'water.tga']]) {
+  const faces = [];
+  for (const mesh of inland.meshes.filter(mesh => mesh.name.startsWith(label))) {
+    const node = inland.nodes.findIndex(node => node.reference === mesh.id);
+    const data = inland.meshData(mesh);
+    if (node < 0 || data.fileName !== texture) throw new Error('Unexpected inland water mesh ' + mesh.name);
+    const points = data.points.map((point, i) => ({
+      corner: [...transformModelPoint(inland, node, point), ...data.uv[i]],
+      rgb: [255, 255, 255],
+    }));
+    for (let i = 0; i < data.indices.length; i += 3) faces.push(data.indices.slice(i, i + 3).map(j => points[j]));
+  }
+  if (!faces.length) throw new Error('Missing water surface ' + label);
+  waters.push({page: {material, texture, faces: faces.length, ocean: true}, faces});
+}
 const indexed = [];
 for (const [i, page] of pages.entries()) {
   const b = i * 36;
@@ -147,7 +165,7 @@ for (const [i, page] of pages.entries()) {
   // Opaque and cutout geometry is shared by both world views.
   if (page.texture && page.texture !== 'gloweffects.tga') indexed.push({page});
 }
-const atlasPages = indexed.concat(lod.pages.map(page => ({page})), {page: ocean.page});
+const atlasPages = indexed.concat(lod.pages.map(page => ({page})), waters.map(({page}) => ({page})));
 planWorldTextures(atlasPath, atlasPages);
 const cellCount = grid.columns * grid.rows;
 const nearSectors = Array.from({length: cellCount}, () => new Map());
@@ -267,13 +285,13 @@ for (const {page, faces} of lod.parts) {
     ++originalLodFaces;
   }
 }
-for (const face of ocean.faces) {
+for (const {page, faces} of waters) for (const face of faces) {
   const corners = face.map(({corner}) => corner.map((v, i) => i < 3 ? v - center[i] : v));
   const style = faceStyle(corners.map(p => p.slice(0, 3)), face.map(p => p.rgb), -1);
   if (!style) continue;
-  // Store the ocean colliders in the LOD pack, which also covers open water.
-  placeTriangle(corners, ocean.page, style, nearSectors, 3200, true);
-  placeTriangle(corners, ocean.page, {...style, flags: 4}, farSectors, 3200);
+  // The LOD collider stream retains water levels even outside the detail cache.
+  placeTriangle(corners, page, {...style, flags: 0}, nearSectors, 3200, true);
+  placeTriangle(corners, page, {...style, flags: 4}, farSectors, 3200);
 }
 
 function encodeSector(id, buckets) {

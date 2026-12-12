@@ -39,16 +39,21 @@ public:
     void input(unsigned held, float step);
     bool placeOnFoot(StreetPosition& candidate) const;
     bool placeVehicle(StreetPosition& candidate, RoadVehicle type = RoadVehicle::Car) const;
+    bool collisionReady(const StreetPosition& point) const;
+    bool vehicleCollisionPending(const StreetPosition& point) const;
     bool placeOnWater(StreetPosition& candidate, float radius) const;
     bool aircraftFloor(const StreetPosition& point, float ceiling, float& floor, bool& dry) const;
     bool aircraftClear(const StreetPosition& point, float heightAboveSkids, float radius) const;
     bool clearSight(const StreetPosition& from, const StreetPosition& to) const;
+    bool projectileBlocked(const StreetPosition& from, const StreetPosition& to) const;
     void setPlayer(const StreetPosition& candidate) { position = candidate; }
     void setWaterPlayer(const StreetPosition& candidate, bool swimming) {
         position = candidate;
         inWater = swimming;
     }
     bool streamStep();
+    enum class Arrival { Loading, Ready, Unavailable };
+    Arrival prepareArrival();
     StreetCamera chaseCamera(float maxDistance = 425, float cameraHeight = 248, float shoulder = 0,
                              float focusHeight = 112) const;
     CityTriangles draw(const StreetCamera& camera, unsigned budget, bool aerial = false);
@@ -71,6 +76,7 @@ public:
 
 #ifdef CITY_VERIFY
     bool testStart(float x, float y, float height, float yaw) { return startAt(x, y, height, yaw); }
+    unsigned testSector(const StreetPosition& p) const { return sectorAt(p.x, p.y); }
 #endif
 
 private:

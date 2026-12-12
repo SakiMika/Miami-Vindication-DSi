@@ -1,25 +1,41 @@
 #pragma once
 
-#include "city.hpp"
+#include "weapons.hpp"
 
-enum class Weapon { Fists, Pistol };
+class Pursuit;
 
 struct HudState {
-    static constexpr unsigned kFullHealth = 100, kPistolRounds = 12;
+    static constexpr unsigned kFullHealth = 100;
+#ifdef VITALS_VERIFY
+    static constexpr unsigned kPistolRounds = 12;
+#endif
     Weapon weapon = Weapon::Fists;
     bool menu = false, inspection = false, twl = false;
     const StreetPosition* target = nullptr;
-    const StreetPosition* police = nullptr;
+    const Pursuit* pursuit = nullptr;
+    const StreetPosition* ammoPickup = nullptr;
+    const StreetPosition* healthPickup = nullptr;
+    const StreetPosition* hospital = nullptr;
+    const StreetPosition* checkpoint = nullptr;
+    const StreetPosition* nextCheckpoint = nullptr;
+    const StreetPosition* objective = nullptr;
     const char* status = "";
     const char* prompt = "";
+    const char* catalogName = "";
+    const char* catalogAction = "";
+    unsigned catalogIndex = 0, catalogCount = 0;
     unsigned wanted = 0, submitted = 0;
-    unsigned health = kFullHealth, ammo = kPistolRounds;
+    unsigned health = kFullHealth, ammo = 0, reserve = 0;
+    unsigned checkpointNumber = 1;
+    unsigned missionSeconds = 0;
+    bool missionSaveAvailable = true;
+    bool reloading = false;
     int polygons = 0;
 };
 
 class TouchHud {
 public:
-    enum class Button { None, Menu, Weapon };
+    enum class Button { None, Menu, Weapon, Reload };
 
     bool load();
     static Button buttonAt(unsigned x, unsigned y);
@@ -29,7 +45,7 @@ private:
     enum class Art {
         Fists, Pistol, Shield, Arrow, Frame, Target, Skyline, Heart, HealthBar,
         Ammo0, Ammo1, Ammo2, Ammo3, Ammo4, Ammo5, Ammo6, Ammo7, Ammo8, Ammo9,
-        AmmoSlash, EmptyAmmo, Count
+        AmmoSlash, EmptyAmmo, MissionFlag, AK47, Uzi, Shotgun, Sniper, Flame, Grenade, Molotov, RPG, Count
     };
     struct Sprite {
         int width = 0, height = 0;
@@ -40,7 +56,7 @@ private:
     void rectangle(int x, int y, int width, int height, u16 color);
     void text(int x, int y, const char* value, u16 color, int scale = 1);
     void drawArt(Art id, int x, int y, int opacity = 31, int columns = 256);
-    void drawAmmo(unsigned rounds, int right, int y);
+    void drawAmmo(unsigned rounds, unsigned reserve, bool magazine, int right, int y);
     void mapFrame();
     void playerArrow(int x, int y, float yaw);
     void minimap(const City& city, const HudState& state);

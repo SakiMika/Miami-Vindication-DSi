@@ -76,8 +76,19 @@ Motion motionForKeys(unsigned held) {
 
 const char* motionName(Motion motion) {
     constexpr const char* names[]{"Idle", "Walk", "Run", "Backwalk", "Backrun", "Punch", "Jump",
-                                  "Treading", "Swim", "Climb", "Seated", "Bike ride", "Bike reverse"};
+                                  "Treading", "Swim", "Climb", "Seated", "Bike ride", "Bike reverse", "Reload",
+                                  "Rifle reload", "High rifle reload", "Fuel reload", "Rocket reload", "Throw"};
     return names[unsigned(motion)];
+}
+
+Motion reloadMotion(Weapon weapon) {
+    if (weapon == Weapon::RPG) return Motion::ReloadRocket;
+    switch (weaponSpec(weapon).pose) {
+        case WeaponPose::Rifle: return Motion::ReloadRifle;
+        case WeaponPose::HighRifle: return Motion::ReloadHigh;
+        case WeaponPose::Flame: return Motion::ReloadFlame;
+        default: return Motion::Reload;
+    }
 }
 
 u32 Avatar::UvWindow::fixed(coast::Uv uv) const {
@@ -124,7 +135,7 @@ bool Avatar::load() {
     using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
     File file(std::fopen("nitro:/models/locomotion.bin", "rb"), std::fclose);
     PackHeader header{};
-    if (!file || !read(file.get(), header) || std::memcmp(header.magic, "MVA7", 4) != 0 ||
+    if (!file || !read(file.get(), header) || std::memcmp(header.magic, "MVA9", 4) != 0 ||
         header.vertices != kVertices || header.clips != kClipCount || header.width != 128 ||
         header.height != 128 || header.atlasWidth != 512 || header.atlasHeight != 512 ||
         header.x + header.width > header.atlasWidth || header.y + header.height > header.atlasHeight ||
@@ -167,7 +178,13 @@ bool Avatar::load() {
             vertex.sourceIndex = corner[1];
         }
     }
-    if (!read(file.get(), aim) || std::fgetc(file.get()) != EOF) return false;
+    if (!read(file.get(), aims)) return false;
+    for (unsigned i = unsigned(Motion::Reload); i < clips.size(); ++i) {
+        auto& clip = clips[i];
+        clip.grips.resize(clip.poses.size());
+        if (std::fread(clip.grips.data(), sizeof(Grip), clip.grips.size(), file.get()) != clip.grips.size()) return false;
+    }
+    if (std::fgetc(file.get()) != EOF) return false;
 
     int ids[2]{};
     if (!glGenTextures(2, ids)) return false;
@@ -201,36 +218,6 @@ bool Avatar::load() {
     shadow.polygonId = 61;
     triangles = model.triangles;
     reset();
-    return loadSidearm();
-}
-
-bool Avatar::loadSidearm() {
-    using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
-    File file(std::fopen("nitro:/models/sidearm.bin", "rb"), std::fclose);
-    char magic[4];
-    u16 faces, flags;
-    alignas(4) std::array<u16, 16> palette;
-    alignas(4) std::array<u8, kSidearmTextureBytes> pixels;
-    if (!file || !read(file.get(), magic) || std::memcmp(magic, "MSA1", 4) != 0 ||
-        !read(file.get(), faces) || faces != 37 || !read(file.get(), flags) || flags > 1 ||
-        !read(file.get(), palette) || !read(file.get(), pixels)) return false;
-    coast::Mesh geometry;
-    geometry.faces.resize(faces);
-    for (auto& triangle : geometry.faces) {
-        for (auto& vertex : triangle.vertices) {
-            s16 packed[5];
-            if (!read(file.get(), packed)) return false;
-            vertex.worldPosition = {packed[0], packed[1], packed[2]};
-            vertex.uv = {packed[3] / 512.0f, packed[4] / 512.0f};
-        }
-    }
-    if (std::fgetc(file.get()) != EOF || !glGenTextures(1, &sidearm.texture)) return false;
-    glBindTexture(GL_TEXTURE_2D, sidearm.texture);
-    if (!glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16, TEXTURE_SIZE_32, TEXTURE_SIZE_32,
-                      0, TEXGEN_OFF | (flags ? GL_TEXTURE_COLOR0_TRANSPARENT : 0), pixels.data())) return false;
-    glColorTableEXT(GL_TEXTURE_2D, 0, palette.size(), 0, 0, palette.data());
-    sidearm.build(geometry, {32, 32, 0, 0, 32, 32}, true);
-    sidearm.polygonId = 59;
     return true;
 }
 
@@ -251,7 +238,8 @@ unsigned Avatar::durationFrames(Motion motion) const {
 }
 
 void Avatar::update(Motion motion, float moved, float actionProgress) {
-    const bool action = motion == Motion::Punch || motion == Motion::Jump || motion == Motion::Climb;
+    const bool action = motion == Motion::Punch || motion == Motion::Jump || motion == Motion::Climb ||
+                        motion >= Motion::Reload;
     if (active != motion) {
         blendFrom = current;
         const bool mount = motion >= Motion::BikeRide && active < Motion::BikeRide;
@@ -275,11 +263,18 @@ void Avatar::update(Motion motion, float moved, float actionProgress) {
         auto point = mix(a[i], b[i], phase & 255);
         current[i] = blendRemaining ? mix(blendFrom[i], point, blend) : point;
     }
+    if (!clip.grips.empty()) {
+        for (unsigned i = 0; i < clip.grips[first].size(); ++i) {
+            const int a = clip.grips[first][i], b = clip.grips[next][i];
+            actionGrip.m[i] = a + (((b - a) * int(phase & 255) + 128) >> 8);
+        }
+    }
     if (blendRemaining) --blendRemaining;
 }
 
 void Avatar::drawWorld(float x, float y, float height, float yaw, float lift, bool lod,
-                       bool aiming, unsigned recoil, float lean) {
+                       const Roster::Model* weapon, WeaponPose pose, bool aiming, unsigned recoil, bool flash,
+                       float lean) {
     constexpr float fixed = 4096.0f / 3200;
     glPushMatrix();
     glTranslatef32(std::lround(x * fixed), std::lround((height + 1) * fixed), std::lround(-y * fixed));
@@ -287,13 +282,14 @@ void Avatar::drawWorld(float x, float y, float height, float yaw, float lift, bo
     if (lean) glRotateZi(int(-lean * DEGREES_IN_CIRCLE / (2 * kPi)));
     glColor(RGB15(31, 31, 31));
     auto& mesh = body[lod];
+    const auto& aim = aims[unsigned(pose)];
     for (const auto& target : targets[lod]) {
         auto p = current[target.source];
         if (aiming) {
-            auto pose = aim[target.source];
-            const unsigned upper = std::clamp((int(pose.y) - 122) * 6, 0, 256);
-            pose.z += recoil / 2;
-            p = mix(p, pose, upper);
+            auto upperBody = aim.pose[target.source];
+            const unsigned upper = std::clamp((int(upperBody.y) - 111) * 8, 0, 256);
+            upperBody.z += int(recoil / 2);
+            p = mix(p, upperBody, upper);
         }
         mesh.commands[target.word] = packedXY(p);
         mesh.commands[target.word + 1] = u16(p.z);
@@ -301,17 +297,32 @@ void Avatar::drawWorld(float x, float y, float height, float yaw, float lift, bo
     if (groundShadow()) shadow.draw();
     if (lift > 0) glTranslatef32(0, std::lround(lift * fixed), 0);
     mesh.draw();
-    if (aiming) {
-        const auto hand = aim[429];
-        glTranslatef32(hand.x, hand.y + 3, hand.z - 7 + int(recoil / 2));
-        sidearm.draw();
-        if (recoil >= 8) {
+    if (weapon) {
+        if (active >= Motion::Reload) {
+            glMultMatrix4x3(&actionGrip);
+        } else {
+            m4x3 grip;
+            std::copy(aim.grip.begin(), aim.grip.end(), grip.m);
+            grip.m[11] += int(recoil / 2);
+            glMultMatrix4x3(&grip);
+        }
+        const auto& center = weapon->weaponCenter();
+        glPushMatrix();
+        glRotateYi(DEGREES_IN_CIRCLE / 4);
+        glTranslatef32(std::lround(center[0] * fixed), std::lround(center[1] * fixed),
+                       std::lround(center[2] * fixed));
+        glPolyFmt(POLY_ALPHA(31) | POLY_ID(59) | POLY_CULL_NONE);
+        weapon->drawHere(true);
+        glPopMatrix(1);
+        if (flash) {
+            glTranslatef32(0, std::lround(center[1] * fixed), -std::lround((center[0] + weapon->radius()) * fixed));
             glBindTexture(GL_TEXTURE_2D, 0);
             glPolyFmt(POLY_ALPHA(31) | POLY_ID(58) | POLY_CULL_NONE);
-            glColor(RGB15(31, 25, 5));
+            glColor(pose == WeaponPose::Flame ? RGB15(31, 12, 3) : RGB15(31, 25, 5));
+            const int tip = pose == WeaponPose::Flame ? -116 : -34;
             glBegin(GL_TRIANGLES);
-            glVertex3v16(-11, 10, -34); glVertex3v16(0, 21, -34); glVertex3v16(11, 10, -34);
-            glVertex3v16(-11, 10, -34); glVertex3v16(11, 10, -34); glVertex3v16(0, -1, -34);
+            glVertex3v16(-11, 10, -18); glVertex3v16(0, 21, tip); glVertex3v16(11, 10, -18);
+            glVertex3v16(-11, 10, -18); glVertex3v16(11, 10, -18); glVertex3v16(0, -1, tip);
             glEnd();
         }
     }

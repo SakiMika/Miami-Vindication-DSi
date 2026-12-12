@@ -1,0 +1,7 @@
+{
+  "id": 1,
+  "startCheckpoint": 2,
+  "pickupCheckpoint": 3,
+  "dropoffCheckpoint": 4,
+  "secondsPerLeg": 90
+}

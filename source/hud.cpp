@@ -1,4 +1,5 @@
 #include "hud.hpp"
+#include "pursuit.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@ constexpr int kWidth = 256, kHeight = 192;
 constexpr int kMapX = 14, kMapY = 53, kMapW = 124, kMapH = 108;
 constexpr int kMenuX = 186, kMenuY = 5, kMenuW = 60, kMenuH = 22;
 constexpr int kWeaponX = 151, kWeaponY = 87, kWeaponW = 95, kWeaponH = 85;
+constexpr int kAmmoX = 198, kAmmoY = 142, kAmmoW = 47, kAmmoH = 17;
 constexpr u16 ink(int r, int g, int b) { return 0x8000 | RGB15(r, g, b); }
 constexpr u16 kGround = ink(3, 5, 9), kHeader = ink(5, 8, 13), kPanel = ink(7, 10, 16);
 constexpr u16 kEdge = ink(12, 17, 23), kMuted = ink(19, 23, 26), kWhite = ink(29, 30, 31);
@@ -88,7 +90,7 @@ bool TouchHud::loadArt() {
     File file(std::fopen("nitro:/hud/skin.bin", "rb"), std::fclose);
     char magic[4]{};
     if (!file || std::fread(magic, 1, sizeof(magic), file.get()) != sizeof(magic) ||
-        std::memcmp(magic, "MHS2", 4)) return false;
+        std::memcmp(magic, "MHS4", 4)) return false;
     for (auto& image : art) {
         u16 dimensions[2];
         if (std::fread(dimensions, sizeof(u16), 2, file.get()) != 2 ||
@@ -105,6 +107,7 @@ bool TouchHud::loadArt() {
 
 TouchHud::Button TouchHud::buttonAt(unsigned x, unsigned y) {
     if (x >= kMenuX && x < kMenuX + kMenuW && y >= kMenuY && y < kMenuY + kMenuH) return Button::Menu;
+    if (x >= kAmmoX && x < kAmmoX + kAmmoW && y >= kAmmoY && y < kAmmoY + kAmmoH) return Button::Reload;
     if (x >= kWeaponX && x < kWeaponX + kWeaponW && y >= kWeaponY && y < kWeaponY + kWeaponH) return Button::Weapon;
     return Button::None;
 }
@@ -143,9 +146,10 @@ void TouchHud::drawArt(Art id, int x, int y, int opacity, int columns) {
     }
 }
 
-void TouchHud::drawAmmo(unsigned rounds, int right, int y) {
+void TouchHud::drawAmmo(unsigned rounds, unsigned reserve, bool magazine, int right, int y) {
     char label[16];
-    const int length = std::snprintf(label, sizeof(label), "%u/0", rounds);
+    const int length = magazine ? std::snprintf(label, sizeof(label), "%u/%u", rounds, reserve) :
+                                  std::snprintf(label, sizeof(label), "%u", rounds);
     for (int i = length - 1; i >= 0; --i) {
         const auto digit = label[i] == '/' ? Art::AmmoSlash : i == 0 && !rounds ? Art::EmptyAmmo :
                            static_cast<Art>(static_cast<unsigned>(Art::Ammo0) + (label[i] - '0'));
@@ -192,7 +196,12 @@ void TouchHud::playerArrow(int x, int y, float yaw) {
 void TouchHud::minimap(const City& city, const HudState& state) {
     rectangle(10, 38, 132, 134, kPanel);
     rectangle(10, 38, 2, 134, kEdge);
-    text(15, 42, "LOCAL MAP", kWhite);
+    text(15, 42, "QUICK DELIVERY", kWhite);
+    if (state.missionSeconds) {
+        char clock[8];
+        std::snprintf(clock, sizeof(clock), "%uS", std::min(300u, state.missionSeconds));
+        text(state.missionSeconds >= 100 ? 104 : 108, 42, clock, state.missionSeconds <= 10 ? kGold : kMint);
+    }
     text(130, 42, "N", kMuted);
     const auto& p = city.player();
     const int centerX = int(std::floor((p.x - west) / step));
@@ -221,14 +230,47 @@ void TouchHud::minimap(const City& city, const HudState& state) {
             rectangle(x + dx - 1, y + dy - 1, 3, 3, kPolice);
         }
     };
-    dot(state.police, false);
+    const auto labelAt = [&](const StreetPosition* point, const char* label, u16 color) {
+        if (!point) return;
+        const int dx = std::lround((point->x - p.x) / step), dy = std::lround((p.y - point->y) / step);
+        if (std::abs(dx) >= kMapW / 2 - 5 || std::abs(dy) >= kMapH / 2 - 5) return;
+        rectangle(x + dx - 3, y + dy - 4, 7, 9, kGround);
+        text(x + dx - 2, y + dy - 3, label, color);
+    };
+    labelAt(state.ammoPickup, "A", kGold);
+    labelAt(state.healthPickup, "+", kMint);
+    if (state.hospital) {
+        const int dx = std::lround((state.hospital->x - p.x) / step), dy = std::lround((p.y - state.hospital->y) / step);
+        const auto& icon = sprite(Art::Heart);
+        if (std::abs(dx) < (kMapW - icon.width) / 2 - 3 && std::abs(dy) < (kMapH - icon.height) / 2 - 3) {
+            drawArt(Art::Heart, x + dx - icon.width / 2, y + dy - icon.height / 2);
+        }
+    }
+    labelAt(state.nextCheckpoint, "C", kGold);
+    labelAt(state.checkpoint, "C", kMint);
+    if (state.pursuit) {
+        for (unsigned i = 0; i < state.pursuit->level(); ++i) {
+            const auto* officer = state.pursuit->officer(i);
+            dot(officer ? officer : state.pursuit->cruiser(i), false);
+        }
+        labelAt(state.pursuit->aircraft(), "H", kPolice);
+    }
     dot(state.target, true);
     playerArrow(x, y, p.yaw);
+    if (state.objective) {
+        const float dx = (state.objective->x - p.x) / step, dy = (p.y - state.objective->y) / step;
+        const float scale = std::max({1.0f, std::abs(dx) / (kMapW / 2 - 10), std::abs(dy) / (kMapH / 2 - 10)});
+        drawArt(Art::MissionFlag, x + std::lround(dx / scale) - 5, y + std::lround(dy / scale) - 7);
+    }
     mapFrame();
     char area[20];
     std::snprintf(area, sizeof(area), "AREA %02u-%02u", 1 + city.sectorNumber() % city.sectorColumns(),
                   1 + city.sectorNumber() / city.sectorColumns());
     text(15, 165, area, kMuted);
+    if (!state.missionSaveAvailable) text(79, 165, "RAM", kGold);
+    char checkpointLabel[16];
+    std::snprintf(checkpointLabel, sizeof(checkpointLabel), "CP %u", state.checkpointNumber);
+    text(104, 165, checkpointLabel, kMint);
 }
 
 void TouchHud::draw(const City& city, const HudState& state) {
@@ -245,18 +287,22 @@ void TouchHud::draw(const City& city, const HudState& state) {
 
     if (state.menu || state.inspection) {
         rectangle(10, 40, 236, 132, kPanel);
-        text(19, 48, state.inspection ? "MODEL VIEWER" : "CONTROLS", kMint);
+        text(19, 48, state.inspection ? "MODEL CATALOG" : "CONTROLS", kMint);
         if (state.inspection) {
-            text(19, 66, "D-PAD ROTATE  A/B ZOOM", kWhite);
-            text(19, 81, "Y CHANGE MESH GROUP", kWhite);
-            text(19, 96, "START RESET CAMERA", kWhite);
-            text(19, 111, "SELECT RETURN TO STREET", kWhite);
+            char index[16];
+            std::snprintf(index, sizeof(index), "%u/%u", state.catalogIndex, state.catalogCount);
+            text(193, 48, index, kMuted);
+            text(19, 65, state.catalogName, kWhite);
+            text(19, 83, "L/R MODEL   Y CATEGORY", kWhite);
+            text(19, 101, "D-PAD ROTATE   A/B ZOOM", kWhite);
+            text(19, 119, state.catalogAction, kGold);
+            text(19, 135, "SELECT RETURN TO STREET", kMuted);
         } else {
             text(19, 66, "D-PAD MOVE / STEER   B RUN", kWhite);
             text(19, 81, "A ATTACK   Y LOCK / RELEASE", kWhite);
             text(19, 96, "X VEHICLE   L+R JUMP", kWhite);
             text(19, 111, "HELICOPTER  B UP / Y DOWN", kWhite);
-            text(19, 126, "START RESET   SELECT VIEWER", kWhite);
+            text(19, 126, "START RETRY / RESET   SELECT VIEWER", kWhite);
         }
         char metrics[64];
         std::snprintf(metrics, sizeof(metrics), "%u TRI / %d GPU  %u/%u CACHE", state.submitted, state.polygons,
@@ -269,19 +315,29 @@ void TouchHud::draw(const City& city, const HudState& state) {
         drawArt(Art::HealthBar, 157, 42, 31,
                 sprite(Art::HealthBar).width * state.health / HudState::kFullHealth);
         drawArt(Art::Heart, 229, 40, state.health ? 31 : 9);
-        text(159, 56, "WANTED", state.wanted ? kGold : kMuted);
-        for (unsigned i = 0; i < 3; ++i) drawArt(Art::Shield, 197 + i * 16, 53, i < state.wanted ? 31 : 8);
+        text(154, 56, "WANTED", state.wanted ? kGold : kMuted);
+        const int shieldWidth = sprite(Art::Shield).width;
+        const int shieldsLeft = 245 - int(Pursuit::kMaxLevel) * (shieldWidth + 1) + 1;
+        for (unsigned i = 0; i < Pursuit::kMaxLevel; ++i) {
+            drawArt(Art::Shield, shieldsLeft + int(i) * (shieldWidth + 1), 55, i < state.wanted ? 31 : 8);
+        }
         text(159, 69, state.status, kWhite);
 
         rectangle(kWeaponX, kWeaponY, kWeaponW, kWeaponH, kMint);
         rectangle(kWeaponX + 1, kWeaponY + 1, kWeaponW - 2, kWeaponH - 2, kPanel);
-        text(159, 94, "WEAPON", kMint);
+        const auto& spec = weaponSpec(state.weapon);
+        text(159, 94, spec.name, kMint);
         const bool fists = state.weapon == Weapon::Fists;
-        const auto weapon = fists ? Art::Fists : Art::Pistol;
-        drawArt(weapon, kWeaponX + (kWeaponW - sprite(weapon).width) / 2, 104);
-        text(fists ? 184 : 159, 148, fists ? "FISTS" : "PISTOL", kWhite);
-        if (!fists) drawAmmo(state.ammo, 240, 146);
-        text(160, 159, "TAP TO SWITCH", kMuted);
+        const auto weapon = fists ? Art::Fists : state.weapon == Weapon::Pistol ? Art::Pistol :
+                             Art(unsigned(Art::AK47) + unsigned(state.weapon) - unsigned(Weapon::AK47));
+        drawArt(weapon, kWeaponX + (kWeaponW - sprite(weapon).width) / 2, 103 + (39 - sprite(weapon).height) / 2);
+        const bool canReload = !fists && state.reserve && state.ammo < spec.capacity;
+        if (!fists) {
+            if (canReload) rectangle(kAmmoX, kAmmoY, kAmmoW, kAmmoH, kEdge);
+            drawAmmo(state.ammo, state.reserve, spec.capacity != 0, 240, 146);
+        }
+        text(156, 161, state.reloading ? "RELOADING" : canReload ? "TAP AMMO RELOAD" : "TAP TO SWITCH",
+             state.reloading ? kGold : kMuted);
     }
     rectangle(0, 177, 256, 15, kHeader);
     text(10, 181, state.menu ? "TAP RESUME TO CONTINUE" : state.prompt, kWhite);

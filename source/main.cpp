@@ -7,17 +7,26 @@
 #include <cstring>
 
 #include "avatar.hpp"
+#include "alligator.hpp"
 #include "boat.hpp"
+#include "checkpoints.hpp"
 #include "city.hpp"
 #include "helicopter.hpp"
+#include "hospital.hpp"
 #include "hud.hpp"
+#include "mission.hpp"
+#include "metro.hpp"
 #include "motorcycle.hpp"
+#include "pickups.hpp"
 #include "pursuit.hpp"
+#include "roads.hpp"
+#include "roster.hpp"
+#include "spawns.hpp"
 #include "traffic.hpp"
 
 #ifdef CITY_VERIFY
 extern "C" {
-volatile s32 city_verify[208] = {0x4d424b31};
+volatile s32 city_verify[368] = {0x4d424b31};
 #ifdef HUD_VERIFY
 alignas(4) u16 hud_verify_pixels[2][256 * 192]{};
 #endif
@@ -32,6 +41,18 @@ constexpr unsigned kMarkerFaces = 2;
 constexpr unsigned kWakeFaces = 8;
 
 enum class Travel { Foot, Taxi, Boat, Helicopter, Bike };
+enum class Respawn { Idle, Loading, Unavailable };
+enum class ArrivalCause { Death, Retry, Restore };
+
+const char* missionHint(DeliveryMission::Stage stage) {
+    switch (stage) {
+        case DeliveryMission::Stage::Offer: return "WALK TO THE FLAG TO START";
+        case DeliveryMission::Stage::Pickup: return "PICK UP THE PACKAGE AT FLAG";
+        case DeliveryMission::Stage::Dropoff: return "DELIVER THE PACKAGE AT FLAG";
+        case DeliveryMission::Stage::Complete: return "DELIVERY COMPLETE";
+    }
+    return "";
+}
 
 Travel travelMode(const Traffic& traffic, const Boat& boat, const Helicopter& helicopter,
                   const Motorcycle& motorcycle) {
@@ -88,10 +109,22 @@ struct Viewer {
     float pitch = .13f;
     float distance = .83f;
     unsigned part = 0;
+    unsigned selection = 0;
 
-    void input(unsigned held, unsigned pressed) {
-        if (pressed & KEY_START) *this = {};
-        if (pressed & KEY_Y) part = (part + 1) % 3;
+    void input(unsigned held, unsigned pressed, const Roster& roster) {
+        if (pressed & KEY_START) {
+            const unsigned selected = selection;
+            *this = {};
+            selection = selected;
+        }
+        if (pressed & KEY_L) selection = selection ? selection - 1 : roster.size();
+        if (pressed & KEY_R) selection = selection == roster.size() ? 0 : selection + 1;
+        if (pressed & KEY_Y) {
+            const auto after = selection ? roster.entry(selection - 1).kind : Roster::Kind::Count;
+            const auto kind = static_cast<Roster::Kind>((unsigned(after) + 1) % (unsigned(Roster::Kind::Count) + 1));
+            selection = kind == Roster::Kind::Count ? 0 : 1 + roster.pick(kind, 0);
+        }
+        if (!selection && (pressed & KEY_X)) part = (part + 1) % 3;
         if (held & KEY_LEFT) yaw -= .045f;
         if (held & KEY_RIGHT) yaw += .045f;
         if (held & KEY_UP) pitch -= .035f;
@@ -103,12 +136,19 @@ struct Viewer {
         distance = std::clamp(distance, .43f, 1.38f);
     }
 
-    unsigned draw(const Avatar& avatar) const {
+    unsigned draw(const Avatar& avatar, const Roster::Model* model, unsigned frame) const {
         glLoadIdentity();
         glTranslatef32(0, 0, floattof32(-distance));
         glRotateXi(int(pitch * DEGREES_IN_CIRCLE / (2 * kPi)));
         glRotateYi(int(yaw * DEGREES_IN_CIRCLE / (2 * kPi)));
-        return avatar.drawInspection(part);
+        if (!selection) return avatar.drawInspection(part);
+        if (!model) return 0;
+        const float zoom = 650 / std::max(75.0f, model->radius());
+        glScalef(zoom, zoom, zoom);
+        glColor(RGB15(31, 31, 31));
+        glPolyFmt(POLY_ALPHA(31) | POLY_ID(52) | POLY_CULL_NONE);
+        model->drawHere(false, frame / 6 % model->frames(), frame * .095f);
+        return model->faces(false);
     }
 };
 
@@ -144,9 +184,7 @@ void initVideo() {
     vramSetBankA(VRAM_A_TEXTURE);
     vramSetBankB(VRAM_B_TEXTURE);
     vramSetBankE(VRAM_E_TEX_PALETTE);
-#ifdef CITY_VERIFY
-    vramSetBankD(VRAM_D_LCD);
-#endif
+    vramSetBankD(VRAM_D_TEXTURE_SLOT2);
     glEnable(GL_ANTIALIAS | GL_BLEND | GL_TEXTURE_2D);
     glClearPolyID(63);
     glClearDepth(GL_MAX_DEPTH);
@@ -187,30 +225,54 @@ int main(int argc, char** argv) {
     city_verify[2] = twl;
 #endif
     City city;
-    Avatar avatar;
+    static Roads roads;
+    static Roster roster;
+    static SpawnMap spawns;
+    Hospital hospital;
+    WeaponInventory weapons;
+    WeaponProjectile projectile;
+    static Avatar avatar;
     Traffic traffic;
     Boat boat;
     Helicopter helicopter;
     Motorcycle motorcycle;
     Pursuit pursuit;
+    Alligator alligator;
+    Metro metro;
+    static Pickups pickups;
+    static Checkpoints checkpoints;
+    static DeliveryMission mission;
     static TouchHud hud;
     const bool mounted = mountRom(argc, argv);
-    const bool cityReady = mounted && city.loadTextures(Traffic::kTextureBytes + Avatar::kSidearmTextureBytes +
+    const bool cityReady = mounted && city.loadTextures(Traffic::kTextureBytes +
                                                         Boat::kTextureBytes + Helicopter::kTextureBytes +
-                                                        Motorcycle::kTextureBytes + VehicleModel::kPoliceTextureBytes) &&
+                                                        Motorcycle::kTextureBytes + VehicleModel::kPoliceTextureBytes +
+                                                        Pickups::kTextureBytes + Checkpoints::kTextureBytes +
+                                                        Roster::kTextureBytes + WeaponProjectile::kTextureBytes) &&
                            city.load();
-    const bool avatarReady = cityReady && avatar.load();
-    const bool trafficReady = avatarReady && traffic.load();
+    const bool roadsReady = cityReady && roads.load();
+    const bool rosterReady = roadsReady && roster.load() && metro.load();
+    const bool hospitalReady = rosterReady && hospital.load(roster);
+    const bool spawnReady = hospitalReady && spawns.load(roster);
+    const bool weaponsReady = spawnReady && weapons.load(roster) && projectile.load();
+    const bool avatarReady = weaponsReady && avatar.load();
+    const bool trafficReady = avatarReady && traffic.load(roads, roster, spawns, pursuit);
     const bool boatReady = trafficReady && boat.load();
     const bool helicopterReady = boatReady && helicopter.load();
     const bool motorcycleReady = helicopterReady && motorcycle.load();
-    const bool pursuitReady = motorcycleReady && pursuit.load();
-    const bool hudReady = pursuitReady && hud.load();
+    const bool pursuitReady = motorcycleReady && pursuit.load(roads, roster, pickups);
+    const bool pickupsReady = pursuitReady && pickups.load(spawns);
+    const bool checkpointsReady = pickupsReady && checkpoints.load();
+    const bool missionReady = checkpointsReady && mission.load();
+    const bool hudReady = missionReady && hud.load();
     if (trafficReady) traffic.reset(city);
+    if (checkpointsReady) checkpoints.reset(city.player());
 #ifdef CITY_VERIFY
-    city_verify[1] = hudReady ? 3 : (!mounted ? 10 : !cityReady ? 11 : !avatarReady ? 12 :
+    city_verify[1] = hudReady ? 3 : (!mounted ? 10 : !cityReady ? 11 : !roadsReady ? 21 : !rosterReady ? 23 :
+                                       !hospitalReady ? 26 : !spawnReady ? 24 : !weaponsReady ? 25 : !avatarReady ? 12 :
                                        !trafficReady ? 13 : !boatReady ? 14 : !helicopterReady ? 15 :
-                                       !motorcycleReady ? 16 : !pursuitReady ? 17 : 18);
+                                       !motorcycleReady ? 16 : !pursuitReady ? 17 : !pickupsReady ? 19 :
+                                       !checkpointsReady ? 20 : !missionReady ? 22 : 18);
     city_verify[3] = city.sourceTriangles();
     city_verify[4] = city.textureCount();
     city_verify[10] = avatar.triangleCount();
@@ -222,27 +284,148 @@ int main(int argc, char** argv) {
     if (!hudReady) {
         iprintf("\x1b[5;1H %-30s", !mounted ? "NitroFS mount failed." :
                 !cityReady ? "Could not load the district." :
+                !roadsReady ? "Could not load street lanes." :
+                !rosterReady ? "Could not load catalog or rails." :
+                !hospitalReady ? "Could not load Downtown hospital." :
+                !spawnReady ? "Could not load map placements." :
+                !weaponsReady ? "Could not load the weapons." :
                 !avatarReady ? "Could not load the character." :
                 !trafficReady ? "Could not load street traffic." :
                 !boatReady ? "Could not load the speedboat." :
                 !helicopterReady ? "Could not load the helicopter." :
                 !motorcycleReady ? "Could not load the motorcycle." :
-                !pursuitReady ? "Could not load the police car." : "Could not load HUD assets.");
+                !pursuitReady ? "Could not load police units." :
+                !pickupsReady ? "Could not load the medkit." :
+                !checkpointsReady ? "Could not load the checkpoint." :
+                !missionReady ? "Could not load the mission." : "Could not load HUD assets.");
         while (pmMainLoop()) swiWaitForVBlank();
         return 1;
     }
 
     Viewer viewer;
+    char catalogName[32]{};
+    const char* catalogHint = "";
     FootAction action;
     StreetPosition climbStart;
-    unsigned recoil = 0;
+    unsigned recoil = 0, fireWait = 0;
+    unsigned messageUntil = 0;
+    char message[40]{};
+    Respawn respawn = Respawn::Idle;
+    ArrivalCause arrivalCause = ArrivalCause::Death;
+    bool missionTimedOut = false;
+    unsigned respawnDelay = 0;
     HudState display;
+    display.pursuit = &pursuit;
+    display.hospital = &hospital.arrival();
     display.twl = twl;
     char status[16] = "ON FOOT";
     display.status = status;
     bool& inspection = display.inspection;
     float facing = city.player().yaw;
     unsigned frame = 0;
+    const unsigned restoredCheckpoint = mission.restoreProgress();
+#ifdef SPAWNS_VERIFY
+    city_verify[336] = spawns.pickups().size();
+    city_verify[337] = spawns.points().size();
+    city_verify[338] = spawns.zones().size();
+    city_verify[339] = roster.size();
+    const auto authoredVehicle = [&](const StreetPosition& pos) {
+        return std::any_of(spawns.points().begin(), spawns.points().end(), [&](const auto& point) {
+            const auto source = point.position();
+            return source.x == pos.x && source.y == pos.y && source.yaw == pos.yaw;
+        });
+    };
+    const auto authoredSwamp = [&](const StreetPosition& pos) {
+        return std::any_of(spawns.zones().begin(), spawns.zones().end(), [&](const auto& zone) {
+            return zone.category == SpawnMap::District::Alligator && zone.contains(pos);
+        });
+    };
+    const auto swimmerStart = [&](float x, float y, float height) {
+        city.testStart(x, y, height, -kPi / 2);
+        auto p = city.player();
+        if (!city.placeOnWater(p, 52)) return false;
+        city.setWaterPlayer(p, true);
+        facing = p.yaw;
+        return true;
+    };
+#endif
+#ifdef ROSTER_VERIFY
+    const auto findModel = [&](const char* name) {
+        for (unsigned i = 0; i < roster.size(); ++i) if (!std::strcmp(roster.entry(i).name, name)) return Roster::Id(i);
+        return Roster::kNone;
+    };
+    const auto testingCar = findModel("car_ambulance");
+    const auto testingBike = findModel("bike_harley");
+    const auto testingHeli = findModel("heli_police");
+    const auto testingBoat = findModel("boat_seadoo");
+    const auto testingGator = findModel("char_alligator");
+    StreetPosition catalogCarStart{};
+    city_verify[310] = roster.size();
+#endif
+#ifdef MISSION_VERIFY
+    using MissionStage = DeliveryMission::Stage;
+    const auto bootMission = mission.progress();
+    unsigned pickupWaypoint = 0, dropoffWaypoint = 0;
+    constexpr StreetPosition pickupRoute[]{{3500, -2020}, {3680, -1840}, {5320, -2670}};
+    constexpr StreetPosition dropoffRoute[]{{5610, -2200}, {6800, -2220}, {7400, -2530}, {9000, -2560}, {10200, -2750}};
+    city_verify[280] = static_cast<unsigned>(bootMission);
+    city_verify[281] = restoredCheckpoint;
+    city_verify[282] = mission.saveAvailable();
+#endif
+    if (restoredCheckpoint != 1) {
+        checkpoints.select(restoredCheckpoint);
+        city.setWaterPlayer(checkpoints.current(), false);
+        arrivalCause = ArrivalCause::Restore;
+        respawn = Respawn::Loading;
+    }
+#ifdef LANES_VERIFY
+    constexpr Roads::Id testRoute[]{1926, 1992, 1994, 1996, 2041, 2044, 2079, 2081, 2143, 2146, 2198, 2203, 2205};
+    constexpr Roads::Id testWest = 1994, testSouth = 2045, testExit = 1996;
+#ifdef JUNCTION_VERIFY
+    constexpr unsigned junctionTestFrame = 1;
+#else
+    constexpr unsigned junctionTestFrame = 1550;
+#endif
+    unsigned testRouteStep = 0;
+    float testAlong = 1390;
+    int lastCruiserCell = -1;
+    unsigned testSpawnCount = 0, initialCrossings = 0;
+    unsigned initialWaits = 0;
+#endif
+#ifdef FLEET_VERIFY
+#ifdef FLEET_STREAM_VERIFY
+    constexpr Roads::Id fleetRoute[]{2044, 2079, 2081, 2143, 2146, 2198, 2203, 2205};
+    constexpr unsigned fleetMove = 175, fleetReset = 411;
+    float fleetAlong = 1380;
+#else
+    constexpr Roads::Id fleetRoute[]{1926, 1992, 1994, 1996, 2041, 2044, 2079, 2081, 2143, 2146, 2198, 2203, 2205};
+    constexpr unsigned fleetMove = 700, fleetReset = 1431;
+    float fleetAlong = 1390;
+#endif
+    unsigned fleetRouteStep = 0, fleetStartCrossings = 0, initialAirDispatches = 0;
+    StreetPosition previousAir;
+#endif
+    const auto updateMissionHud = [&] {
+        display.checkpoint = &checkpoints.current();
+        display.checkpointNumber = checkpoints.number();
+        display.objective = mission.objective() ? &checkpoints.position(mission.objective()) : nullptr;
+        display.missionSeconds = mission.secondsLeft();
+        display.missionSaveAvailable = mission.saveAvailable();
+    };
+    updateMissionHud();
+    display.prompt = respawn == Respawn::Loading ? "LOADING SAVED CHECKPOINT" : missionHint(mission.progress());
+    const auto safeArrival = [&](const StreetPosition& destination, StreetPosition& safe) {
+        constexpr float offsets[][2]{{0, 0}, {-190, 0}, {190, 0}, {0, 230}, {0, -230},
+                                      {-200, 240}, {200, 240}, {-200, -240}, {200, -240}};
+        for (const auto& offset : offsets) {
+            auto candidate = streetOffset(destination, offset[0], offset[1]);
+            if (!city.placeOnFoot(candidate) || traffic.blocksOnFoot(candidate) ||
+                motorcycle.blocksWalker(candidate) || helicopter.blocksWalker(candidate)) continue;
+            safe = candidate;
+            return true;
+        }
+        return false;
+    };
     hud.draw(city, display);
     while (pmMainLoop()) {
         scanKeys();
@@ -251,7 +434,430 @@ int main(int argc, char** argv) {
         if (pressed & KEY_TOUCH) touchRead(&touch);
 #ifdef CITY_VERIFY
 #if defined(HUD_VERIFY)
-#ifdef VITALS_VERIFY
+#if defined(LOOT_VERIFY)
+        const auto tap = [&](unsigned x, unsigned y) {
+            pressed |= KEY_TOUCH;
+            touch.px = x;
+            touch.py = y;
+        };
+        if (frame == 1) {
+            auto probe = weapons;
+            probe.next();
+            const auto asset = probe.model();
+            const auto first = probe.pickup(asset, 95);
+            const auto partial = probe.pickup(asset, 24);
+            const auto full = probe.pickup(asset, 1);
+            const auto empty = probe.pickup(asset, 0);
+            city_verify[355] = first.rounds == 95 && partial.rounds == 4 && full.weapon == Weapon::Fists &&
+                               empty.weapon == Weapon::Pistol && !empty.rounds && probe.reserve() == 99;
+            const auto start = roads.point(1996, 840);
+            city_verify[352] = city.testStart(start.x, start.y, start.height, start.yaw);
+            traffic.reset(city);
+            facing = city.player().yaw;
+        }
+        if (frame == 3) tap(200, 120);
+        if (frame == 8) pressed |= KEY_A;
+        if (frame == 11 && !pursuit.level()) pursuit.report(city.player());
+        if (pursuit.shots && !city_verify[353]) {
+            if (const auto* cop = pursuit.officer(0)) {
+                for (auto p : {streetOffset(*cop, 0, 224), streetOffset(*cop, -224, 0),
+                               streetOffset(*cop, 224, 0), streetOffset(*cop, 0, -224)}) {
+                    if (!city.placeOnFoot(p) || traffic.blocksOnFoot(p) || !city.clearSight(p, *cop)) continue;
+                    p.yaw = std::atan2(cop->x - p.x, cop->y - p.y);
+                    traffic.clearTarget();
+                    city.setPlayer(p);
+                    facing = p.yaw;
+                    city_verify[353] = frame;
+                    pressed |= KEY_Y;
+                    break;
+                }
+            }
+        }
+        if (city_verify[353] && !pursuit.officerKills) {
+            const unsigned elapsed = frame - city_verify[353];
+            if (elapsed >= 2 && (elapsed - 2) % 12 == 0) {
+                if (const auto* cop = pursuit.officer(0)) {
+                    if (traffic.target(city.player()) != cop) traffic.clearTarget();
+                    auto p = city.player();
+                    p.yaw = std::atan2(cop->x - p.x, cop->y - p.y);
+                    city.setPlayer(p);
+                    facing = p.yaw;
+                    pressed |= KEY_A;
+                }
+            }
+        }
+        if (city_verify[339] && frame >= unsigned(city_verify[339]) + 40 && !city_verify[343]) {
+            if (const auto* drop = pickups.testDropPosition()) {
+                auto p = city.player();
+                p.yaw = std::atan2(drop->x - p.x, drop->y - p.y);
+                city.setPlayer(p);
+                facing = p.yaw;
+                traffic.clearTarget();
+                held |= KEY_UP;
+            }
+        }
+        if (city_verify[343] && frame == unsigned(city_verify[343]) + 55) tap(227, 148);
+#elif defined(COP_VERIFY)
+        if (frame == 1) {
+            const auto start = roads.point(1996, 840);
+            city_verify[356] = city.testStart(start.x, start.y, start.height, start.yaw);
+            traffic.reset(city);
+            facing = city.player().yaw;
+        }
+        if (frame == 3) {
+            pressed |= KEY_TOUCH;
+            touch.px = 200;
+            touch.py = 120;
+        }
+        if (frame == 5) pressed |= KEY_Y;
+        if (frame == 8) pressed |= KEY_A;
+        if (frame == 10) display.health = 35;
+        if (frame == 11 && !pursuit.level()) pursuit.report(city.player());
+        if (frame > 20 && !city_verify[341]) {
+            if (const auto* cop = pursuit.officer(0)) {
+                auto p = city.player();
+                p.yaw = std::atan2(cop->x - p.x, cop->y - p.y);
+                traffic.clearTarget();
+                city.setPlayer(p);
+                facing = p.yaw;
+            }
+        }
+#elif defined(FLEET_VERIFY)
+#ifdef FLEET_STREAM_VERIFY
+        if (frame == 1) {
+            const auto start = roads.point(fleetRoute[0], fleetAlong);
+            city_verify[348] = city.testStart(start.x, start.y, start.height, start.yaw);
+            traffic.reset(city);
+            for (unsigned i = 0; i < Pursuit::kMaxLevel; ++i) pursuit.report(city.player());
+        }
+#else
+        if (frame == 3) {
+            pressed |= KEY_TOUCH;
+            touch.px = 200;
+            touch.py = 120;
+        }
+        if (frame == 5) pressed |= KEY_Y;
+        if (frame == 8) pressed |= KEY_A;
+        if (frame == 136 || frame == 264 || frame == 392 || frame == 520) pursuit.report(city.player());
+        if (frame == fleetMove) {
+            const auto start = roads.point(fleetRoute[0], fleetAlong);
+            city_verify[348] = city.testStart(start.x, start.y, start.height, start.yaw);
+            traffic.clearTarget();
+        }
+#endif
+        if (frame == fleetMove) {
+            fleetStartCrossings = city.crossingCount();
+            initialAirDispatches = pursuit.airDispatches;
+        }
+        if (frame > fleetMove && frame < fleetReset && city_verify[348]) {
+            auto id = fleetRoute[fleetRouteStep];
+            const float next = fleetAlong + 14;
+            if (next >= roads.lane(id).length - 30 && fleetRouteStep + 1 < std::size(fleetRoute)) {
+                id = fleetRoute[fleetRouteStep + 1];
+                auto point = roads.point(id, 25);
+                if (city.placeOnFoot(point)) {
+                    city.setPlayer(point);
+                    ++fleetRouteStep;
+                    fleetAlong = 25;
+                }
+            } else {
+                auto point = roads.point(id, std::min(next, roads.lane(id).length - 30));
+                if (city.placeOnFoot(point)) {
+                    city.setPlayer(point);
+                    fleetAlong = next;
+                }
+            }
+        }
+        if (frame == fleetReset) pressed |= KEY_START;
+#elif defined(WANTED_CAP_VERIFY)
+        if (frame == 3) {
+            pressed |= KEY_TOUCH;
+            touch.px = 200;
+            touch.py = 120;
+        }
+        if (frame == 5) pressed |= KEY_Y;
+        if (frame >= 8 && frame <= 80 && (frame - 8) % 12 == 0) pressed |= KEY_A;
+        if (frame >= 96 && frame < 245) held |= KEY_UP | KEY_B;
+        if (frame == 280) pressed |= KEY_START;
+#elif defined(WEAPONS_VERIFY)
+        const auto tap = [&](unsigned x, unsigned y) {
+            pressed |= KEY_TOUCH;
+            touch.px = x;
+            touch.py = y;
+        };
+        if (frame == 4 || frame == 58 || frame == 61 || frame == 65 || frame == 547 || frame == 548) tap(200, 120);
+        if (frame == 67 || frame == 489) tap(227, 148);
+        if (frame == 59) pressed |= KEY_Y;
+        if (frame == 5 || frame == 43 || frame == 134 || frame == 178 || frame == 224 ||
+            frame == 268 || frame == 312 || frame == 370 || frame == 448 || frame == 560) pressed |= KEY_A;
+        if (frame == 558) pressed |= KEY_Y;
+        if (frame >= 43 && frame <= 55) held |= KEY_A;
+        const auto atPickup = [&](float x, float y, float z) {
+            city.testStart(x, y, z, 0);
+            facing = 0;
+        };
+        switch (frame) {
+            case 13: atPickup(84384, 2914, -144); break;
+            case 30: atPickup(-2473, -42080, 0); break;
+            case 128: atPickup(78140, -6487, 384); break;
+            case 172: atPickup(20403, 87143, 19); break;
+            case 218: atPickup(38165, 72897, 739); break;
+            case 262: atPickup(131706, 69124, 403); break;
+            case 306: atPickup(39404, 37365, 1); break;
+            case 364: atPickup(7308, -13657, 0); break;
+            case 442: atPickup(25497, -11059, 409); break;
+            case 556:
+                city.reset();
+                traffic.reset(city);
+                facing = city.player().yaw;
+                break;
+            case 570:
+                city.testStart(-11080, 150, 0, -kPi / 2);
+                facing = city.player().yaw;
+                break;
+        }
+        if (frame >= 571 && frame < 930) held |= KEY_UP | KEY_B;
+#elif defined(SPAWNS_VERIFY)
+        if (frame == 50) {
+            city_verify[340] = traffic.testOriginalParking();
+            city_verify[341] = city.testStart(7380, 1452, 0, kPi);
+            facing = kPi;
+            display.health = 35;
+        }
+        if (frame == 65) city_verify[342] = city.testStart(7380, 1332, 0, kPi);
+        if (frame == 100) {
+            city_verify[344] = city.testStart(-2473, -41945, 0, kPi);
+            facing = kPi;
+        }
+        if (frame == 115) city_verify[345] = city.testStart(-2473, -42080, 0, kPi);
+        if (frame == 150) {
+            city_verify[347] = city.testStart(-1878, -5560, 0, kPi);
+            facing = kPi;
+            motorcycle.reset();
+            traffic.reset(city);
+        }
+        if (frame == 215) {
+            city_verify[349] = city.testStart(6029, -21482, 633, kPi);
+            facing = kPi;
+            helicopter.reset();
+        }
+        if (frame == 220) {
+            auto observer = StreetPosition{6029, -22412, 633, 0};
+            city.setWaterPlayer(observer, false);
+            facing = 0;
+        }
+        if (frame == 290) {
+            city_verify[351] = swimmerStart(94175, -3412, -252);
+            boat.reset();
+            alligator.reset();
+        }
+        if (frame == 384) {
+            city_verify[353] = swimmerStart(-17857, -25778, 33);
+            boat.reset();
+            alligator.reset();
+        }
+        if (frame >= 385 && frame < 500 && alligator.position() && !city_verify[354]) {
+            const auto& gator = *alligator.position();
+            city_verify[354] = authoredSwamp(gator) && authoredSwamp(city.player());
+            city_verify[355] = std::lround(gator.height);
+            auto p = city.player();
+            p.yaw = std::atan2(gator.x - p.x, gator.y - p.y);
+            city.setWaterPlayer(p, true);
+            facing = p.yaw;
+        }
+        if (frame >= 485 && frame < 870) held |= KEY_UP | KEY_B;
+#elif defined(ROSTER_VERIFY)
+        const auto show = [&](Roster::Id id) {
+            if (id == Roster::kNone) return;
+            viewer.selection = unsigned(id) + 1;
+            pressed |= KEY_X;
+            if (!inspection) pressed |= KEY_SELECT;
+        };
+        const auto approach = [&](const StreetPosition& vehicle, bool water, float side) {
+            auto p = streetOffset(vehicle, side, 0);
+            if (water ? city.placeOnWater(p, 25) : city.placeOnFoot(p)) {
+                city.setWaterPlayer(p, water);
+                pressed |= KEY_X;
+            }
+        };
+        if (frame == 0 || frame == roster.size() + 1) pressed |= KEY_SELECT;
+        if (frame >= 1 && frame <= roster.size()) pressed |= KEY_R;
+        if (frame == 180) show(testingCar);
+        if (frame == 185) {
+            if (const auto* car = traffic.testPlacedCar(testingCar)) {
+                city_verify[318] = 1;
+                catalogCarStart = *car;
+                approach(*car, false, -145);
+            }
+        }
+        if (frame >= 188 && frame < 220) held |= KEY_UP;
+        if (frame == 226 || frame == 290 || frame == 368 || frame == 453 || frame == 710) {
+            pressed |= KEY_START;
+            if (inspection) pressed |= KEY_SELECT;
+        }
+        if (frame == 231) show(testingBike);
+        if (frame == 234 && motorcycle.variant() == testingBike) approach(motorcycle.testPosition(), false, 102);
+        if (frame >= 237 && frame < 271) held |= KEY_UP;
+        if (frame == 303) show(testingHeli);
+        if (frame == 307 && helicopter.variant() == testingHeli) approach(helicopter.testPosition(), false, 142);
+        if (frame >= 310 && frame < 352) held |= KEY_B;
+        if (frame == 375 || frame == 458) {
+            city.testStart(-11080, 150, 0, -kPi / 2);
+            StreetPosition sea{-12250, 150, 0, -kPi / 2};
+            if (city.placeOnWater(sea, 52)) city.setWaterPlayer(sea, true);
+            show(frame == 375 ? testingBoat : testingGator);
+        }
+        if (frame == 381 && boat.variant() == testingBoat) approach(boat.testPosition(), true, -195);
+        if (frame >= 385 && frame < 437) held |= KEY_UP;
+        if (frame == 710 && city_verify[328] == 0) city_verify[328] = display.health;
+        if (frame == 724) {
+            const auto& train = metro.position();
+            for (float shift : {750.0f, -750.0f, 1250.0f, -1250.0f}) {
+                auto p = streetOffset(train, shift, -600);
+                p.yaw = std::atan2(train.x - p.x, train.y - p.y);
+                if (city.testStart(p.x, p.y, 0, p.yaw)) break;
+            }
+        }
+        if (frame == 915 && city.testStart(-11080, 150, 0, -kPi / 2)) {
+            traffic.reset(city);
+            const bool car = traffic.placeCar(city, testingCar);
+            const bool person = traffic.placePerson(city, roster.pick(Roster::Kind::Person, 0));
+            city_verify[335] = car && person && alligator.spawn(city, spawns);
+        }
+#elif defined(MISSION_VERIFY)
+        if (respawn == Respawn::Idle && display.health) {
+            const auto stage = mission.progress();
+            const auto& player = city.player();
+            const StreetPosition* goal = nullptr;
+            if (stage == MissionStage::Offer) goal = &checkpoints.position(mission.objective());
+            if (bootMission == MissionStage::Offer && stage == MissionStage::Pickup) {
+                if (!city_verify[284] && streetDistanceSquared(player, checkpoints.current()) > 1400 * 1400) {
+                    mission.expireForTest();
+                    city_verify[284] = frame;
+                    pickupWaypoint = 0;
+                }
+                if (pickupWaypoint + 1 < std::size(pickupRoute) &&
+                    streetDistanceSquared(player, pickupRoute[pickupWaypoint]) < 70 * 70) ++pickupWaypoint;
+                goal = &pickupRoute[pickupWaypoint];
+            }
+            if (bootMission == MissionStage::Dropoff && stage == MissionStage::Dropoff) {
+                if (!city_verify[287] && streetDistanceSquared(player, checkpoints.current()) > 1400 * 1400) {
+                    display.health = 0;
+                    city_verify[287] = frame;
+                    dropoffWaypoint = 0;
+                }
+                if (dropoffWaypoint + 1 < std::size(dropoffRoute) &&
+                    streetDistanceSquared(player, dropoffRoute[dropoffWaypoint]) < 70 * 70) ++dropoffWaypoint;
+                goal = &dropoffRoute[dropoffWaypoint];
+            }
+            if (goal) {
+                auto heading = player;
+                heading.yaw = std::atan2(goal->x - player.x, goal->y - player.y);
+                city.setPlayer(heading);
+                held = KEY_UP | KEY_B;
+            }
+        }
+#elif defined(LANES_VERIFY)
+        if (frame == 271) {
+            touch.px = 196;
+            touch.py = 126;
+            pressed |= KEY_TOUCH;
+        }
+        if (frame == 275) pressed |= KEY_Y;
+        if (frame == 288) pressed |= KEY_A;
+        if (frame == 385 && frame < junctionTestFrame) {
+            const auto start = roads.point(testRoute[0], testAlong);
+            city_verify[257] = city.testStart(start.x, start.y, start.height, start.yaw) &&
+                               traffic.testPark(city, roads.point(testRoute[0], 1015)) &&
+                               pursuit.testStart(city, testRoute[0], 126);
+            initialCrossings = city.crossingCount();
+            testSpawnCount = pursuit.spawns;
+            traffic.clearTarget();
+        }
+        if (frame > 385 && frame < junctionTestFrame && city_verify[257]) {
+            auto id = testRoute[testRouteStep];
+            testAlong += 14;
+            if (testAlong >= roads.lane(id).length - 30 && testRouteStep + 1 < std::size(testRoute)) {
+                id = testRoute[++testRouteStep];
+                testAlong = 25;
+            }
+            auto p = roads.point(id, std::min(testAlong, roads.lane(id).length - 30));
+            if (city.placeOnFoot(p)) city.setPlayer(p);
+        }
+        if (frame == junctionTestFrame) {
+            auto spectator = roads.point(testExit, 1250, 210);
+            spectator.yaw -= kPi;
+            city_verify[269] = city.testStart(spectator.x, spectator.y, spectator.height, spectator.yaw) &&
+                               traffic.testPark(city, roads.point(testExit, 1850, -370)) &&
+                               traffic.testDriver(city, 1, testWest, testExit, roads.lane(testWest).length - 735) &&
+                               traffic.testDriver(city, 2, testSouth, testExit, roads.lane(testSouth).length - 770);
+            pursuit.reset();
+            initialWaits = traffic.junctionWaits;
+        }
+#elif defined(CHECKPOINT_VERIFY)
+        static const float startYaw = city.player().yaw;
+        if (frame == 2) {
+            touch.px = 196;
+            touch.py = 126;
+            pressed |= KEY_TOUCH;
+        }
+        if (frame == 4 || frame == 12) pressed |= KEY_Y;
+        if (frame == 10) pressed |= KEY_A;
+        if (frame >= 14 && frame < 44) held |= KEY_UP | KEY_B;
+        if (frame == 45) {
+            city_verify[231] = city.testStart(1070, 145, 0, 0);
+            traffic.clearTarget();
+        }
+        if (frame >= 46 && frame < 62) held |= KEY_UP | KEY_B;
+        if (frame == 220) {
+            city.testStart(0, 0, 0, startYaw);
+            traffic.reset(city);
+            auto ready = city.player();
+            ready.yaw -= 6 * .038f;
+            ready = streetOffset(ready, 0, 207);
+            if (city.placeOnFoot(ready)) city.setPlayer(ready);
+        }
+        if (frame == 260) display.health = 25;
+        if (frame == 264) pressed |= KEY_X;
+        if (frame >= 268 && frame < 650) held |= KEY_UP;
+        if (frame >= 458 && frame < 471) held |= KEY_RIGHT;
+        if (frame >= 483 && frame < 496) held |= KEY_LEFT;
+        if (frame == 720) pressed |= KEY_START;
+#elif defined(SUPPLIES_VERIFY)
+        static const float startYaw = city.player().yaw;
+        if (frame == 4 || frame == 22 || frame == 122) pressed |= KEY_Y;
+        if (frame == 8 || frame == 86 || frame == 127 || frame == 174) pressed |= KEY_A;
+        if (frame == 2 || frame == 151 || frame == 172 || frame == 270) {
+            touch.px = 197;
+            touch.py = 126;
+            pressed |= KEY_TOUCH;
+        }
+        if (frame == 20 || frame == 80 || frame == 140) {
+            touch.px = 231;
+            touch.py = 150;
+            pressed |= KEY_TOUCH;
+        }
+        if (frame >= 25 && frame < 69) held |= KEY_UP | KEY_B;
+        if (frame == 120) {
+            city.testStart(0, 0, 0, startYaw);
+            traffic.reset(city);
+        }
+        if (frame == 160) {
+            city.testStart(1120, 190, 0, startYaw);
+            traffic.clearTarget();
+        }
+        if (frame == 166) display.health = 73;
+        if (frame == 173) {
+            weapons.testSet(0, 7);
+        }
+        if (frame == 220) pressed |= KEY_START;
+        if (frame >= 232 && frame < 238) held |= KEY_LEFT;
+        if (frame >= 240 && frame < 262) held |= KEY_UP | KEY_B;
+        if (frame == 264) pressed |= KEY_X;
+        if (frame >= 268 && frame < 601) held |= KEY_UP;
+        if (frame >= 458 && frame < 471) held |= KEY_RIGHT;
+        if (frame >= 483 && frame < 496) held |= KEY_LEFT;
+#elif defined(VITALS_VERIFY)
         if (frame == 4 || frame == 154 || frame == 168) pressed |= KEY_Y;
         if (frame == 6 || frame == 145 || frame == 147 || frame == 170 || frame == 270) {
             touch.px = 197;
@@ -418,12 +1024,13 @@ int main(int argc, char** argv) {
 #endif
 #endif
 #endif
-        bool hudChanged = false;
-        if (pressed & KEY_SELECT) {
+        bool hudChanged = false, tappedReload = false;
+        if ((pressed & KEY_SELECT) && display.health && respawn == Respawn::Idle) {
             inspection = !inspection;
             display.menu = false;
             traffic.clearTarget();
             recoil = 0;
+            catalogHint = "";
             setViewMode(inspection);
             hudChanged = true;
         }
@@ -432,10 +1039,15 @@ int main(int argc, char** argv) {
             if (button == TouchHud::Button::Menu) {
                 display.menu = !display.menu;
                 hudChanged = true;
-            } else if (button == TouchHud::Button::Weapon && !display.menu && !inspection) {
-                display.weapon = display.weapon == Weapon::Fists ? Weapon::Pistol : Weapon::Fists;
-                recoil = 0;
-                hudChanged = true;
+            } else if (!display.menu && !inspection && display.health) {
+                if (button == TouchHud::Button::Reload && weapons.equipped() != Weapon::Fists) {
+                    tappedReload = true;
+                } else if (button == TouchHud::Button::Weapon || button == TouchHud::Button::Reload) {
+                    weapons.next();
+                    if (isReload(action.motion) || action.motion == Motion::Throw) action = {};
+                    recoil = 0;
+                    hudChanged = true;
+                }
             }
         }
         if (display.menu) {
@@ -446,11 +1058,105 @@ int main(int argc, char** argv) {
             if (hudChanged) hud.draw(city, display);
             continue;
         }
-        if (!display.health && !inspection && !(pressed & KEY_START)) {
-            display.prompt = "OUT OF HEALTH  START RESET";
-            swiWaitForVBlank();
-            if (hudChanged) hud.draw(city, display);
-            continue;
+        const bool resetUnavailable = respawn == Respawn::Unavailable && (pressed & KEY_START);
+        const bool dead = !display.health;
+        const bool retry = mission.active() && (missionTimedOut || (pressed & KEY_START));
+        if (!inspection && !resetUnavailable &&
+            (respawn != Respawn::Idle || retry || dead)) {
+            if (respawn == Respawn::Idle) {
+                arrivalCause = dead ? ArrivalCause::Death : ArrivalCause::Retry;
+                display.prompt = dead ? "RESPAWNING AT DOWNTOWN HOSPITAL" :
+                    missionTimedOut ? "TIME UP  LOADING CHECKPOINT" : "RETRYING FROM CHECKPOINT";
+                missionTimedOut = false;
+                traffic.parkControlled(true);
+                if (motorcycle.occupied()) motorcycle.park();
+                if (boat.occupied()) boat.abandon();
+                if (helicopter.occupied()) helicopter.abandon();
+                traffic.clearTarget();
+                city.setWaterPlayer(dead ? hospital.arrival() : checkpoints.current(), false);
+                if (dead) {
+                    pursuit.reset();
+                    display.wanted = 0;
+                }
+                action = {};
+                recoil = fireWait = 0;
+                projectile.reset();
+                display.target = nullptr;
+                display.reloading = false;
+                respawn = Respawn::Loading;
+                respawnDelay = 24;
+                hudChanged = true;
+            }
+            if (respawn == Respawn::Loading) {
+                auto arrival = city.prepareArrival();
+                if (respawnDelay) --respawnDelay;
+                if (arrival == City::Arrival::Ready && !respawnDelay) {
+                    StreetPosition spawn;
+                    const bool hospitalArrival = arrivalCause == ArrivalCause::Death;
+                    const auto& destination = hospitalArrival ? hospital.arrival() : checkpoints.current();
+                    if (safeArrival(destination, spawn) || (hospitalArrival && safeArrival(hospital.fallback(), spawn))) {
+                        city.setWaterPlayer(spawn, false);
+                        avatar.reset();
+                        facing = spawn.yaw;
+                        display.health = HudState::kFullHealth;
+                        respawn = Respawn::Idle;
+                        if (hospitalArrival && mission.active()) {
+                            mission.retryLeg();
+                            mission.saveProgress(checkpoints.number());
+                        }
+#ifdef COP_VERIFY
+                        if (hospitalArrival) {
+                            city_verify[341] = frame;
+                            city_verify[342] = display.health == HudState::kFullHealth && city.collisionReady(spawn) &&
+                                               streetDistanceSquared(spawn, hospital.arrival()) < 300 * 300;
+                            city_verify[343] = !pursuit.level() && !pursuit.cruiser() && !pursuit.aircraft();
+                            city_verify[344] = weapons.rounds() == 11 && weapons.equipped() == Weapon::Pistol;
+                        }
+#endif
+                        if (arrivalCause == ArrivalCause::Retry) {
+                            mission.retryLeg();
+                            mission.saveProgress(checkpoints.number());
+#ifdef MISSION_VERIFY
+                            if (mission.progress() == MissionStage::Pickup && checkpoints.number() == 2 &&
+                                city_verify[284] && mission.secondsLeft() == 90) city_verify[285] = frame;
+                            if (mission.progress() == MissionStage::Dropoff && checkpoints.number() == 3 &&
+                                city_verify[287] && mission.secondsLeft() == 90) city_verify[288] = frame;
+#endif
+                        }
+#ifdef MISSION_VERIFY
+                        if (arrivalCause == ArrivalCause::Restore) city_verify[295] = checkpoints.number();
+#endif
+                        const char* arrivalText = arrivalCause == ArrivalCause::Restore ? "SAVE LOADED AT CP %u" :
+                            arrivalCause == ArrivalCause::Retry ? "MISSION RETRY AT CP %u" : "DOWNTOWN HOSPITAL";
+                        std::snprintf(message, sizeof(message), arrivalText, checkpoints.number());
+                        messageUntil = frame + 120;
+                        held = pressed = 0;
+                        tappedReload = false;
+                        hudChanged = true;
+                    } else {
+                        arrival = City::Arrival::Unavailable;
+                    }
+                }
+                if (arrival == City::Arrival::Unavailable) {
+                    if (arrivalCause == ArrivalCause::Death || checkpoints.number() == 1) {
+                        respawn = Respawn::Unavailable;
+                    } else {
+                        checkpoints.useStart();
+                        city.setWaterPlayer(checkpoints.current(), false);
+                    }
+                    hudChanged = true;
+                }
+            }
+            if (respawn != Respawn::Idle) {
+                updateMissionHud();
+                if (respawn == Respawn::Unavailable) display.prompt = "RESPAWN FAILED  START RESET";
+                else if (arrivalCause == ArrivalCause::Death) display.prompt = "RESPAWNING AT DOWNTOWN HOSPITAL";
+                std::snprintf(status, sizeof(status), "%s",
+                              respawn == Respawn::Unavailable ? "UNAVAILABLE" : "ARRIVING");
+                swiWaitForVBlank();
+                if (hudChanged) hud.draw(city, display);
+                continue;
+            }
         }
         unsigned submitted;
         CityTriangles background;
@@ -462,12 +1168,68 @@ int main(int argc, char** argv) {
         unsigned boatFaces = 0;
         unsigned helicopterFaces = 0;
         unsigned bikeFaces = 0;
+        unsigned gatorFaces = 0, trainFaces = 0;
+        Checkpoints::DrawPlan checkpointDraw;
+        Pickups::DrawPlan pickupDraw;
+        unsigned collected = 0;
         Pursuit::DrawPlan police;
         const StreetPosition* locked = nullptr;
         StreetPosition character = city.player();
+        roster.beginFrame();
+        if (!inspection && frame % 12 == 0) {
+            boat.assignSpawn(city, spawns);
+            helicopter.assignSpawn(city, spawns);
+            motorcycle.assignSpawn(city, traffic, spawns);
+        }
+        boat.appearance(roster.get(boat.variant()));
+        helicopter.appearance(roster.get(helicopter.variant()));
+        motorcycle.appearance(roster.get(motorcycle.variant()));
+#ifdef ROSTER_VERIFY
+        const bool worldDraw = !inspection;
+#endif
         if (inspection) {
-            viewer.input(held, pressed);
-            submitted = viewer.draw(avatar);
+            viewer.input(held, pressed, roster);
+            if (pressed & (KEY_L | KEY_R | KEY_Y)) catalogHint = "";
+            const auto id = viewer.selection ? Roster::Id(viewer.selection - 1) : Roster::kNone;
+            const auto* model = roster.get(id, true);
+            submitted = viewer.draw(avatar, model, frame);
+            std::snprintf(catalogName, sizeof(catalogName), "%s", viewer.selection ? roster.entry(id).name : "Johnny");
+            for (auto& ch : catalogName) if (ch == '_') ch = ' ';
+            display.catalogName = catalogName;
+            display.catalogIndex = viewer.selection + 1;
+            display.catalogCount = roster.size() + 1;
+            display.catalogAction = !viewer.selection ? "X CHANGE JOHNNY MESH GROUP" : !model ? "READING NITROFS" :
+                roster.entry(id).kind == Roster::Kind::Metro ? "METRO RUNS ON THE RAILS" :
+                roster.entry(id).kind == Roster::Kind::Weapon ? "PICKUP AT ORIGINAL LOCATION" : "X USE NEARBY SPAWN POINT";
+            if (model && (pressed & KEY_X)) {
+                bool placed = false;
+                if (travelMode(traffic, boat, helicopter, motorcycle) != Travel::Foot) {
+                    catalogHint = "EXIT YOUR VEHICLE FIRST";
+                } else {
+                    switch (roster.entry(id).kind) {
+                        case Roster::Kind::Car: placed = !city.swimming() && traffic.placeCar(city, id); break;
+                        case Roster::Kind::Bike: placed = motorcycle.assignSpawn(city, traffic, spawns, id); break;
+                        case Roster::Kind::Boat: placed = boat.assignSpawn(city, spawns, id); break;
+                        case Roster::Kind::Helicopter: placed = helicopter.assignSpawn(city, spawns, id); break;
+                        case Roster::Kind::Person: placed = !city.swimming() && traffic.placePerson(city, id); break;
+                        case Roster::Kind::Alligator: placed = alligator.spawn(city, spawns); break;
+                        case Roster::Kind::Metro:
+                        case Roster::Kind::Weapon:
+                        case Roster::Kind::Count: break;
+                    }
+                    const auto kind = roster.entry(id).kind;
+                    catalogHint = kind == Roster::Kind::Metro ? "METRO RUNS ON THE RAILS" :
+                        kind == Roster::Kind::Weapon ? "FIND THE PICKUP ON THE MAP" :
+                        kind == Roster::Kind::Alligator ? "FIND AN ORIGINAL SWAMP ZONE" : "NO SUITABLE SPAWN NEARBY";
+                }
+                if (placed) {
+                    inspection = false;
+                    setViewMode(false);
+                    std::snprintf(message, sizeof(message), "PLACED %s", catalogName);
+                    messageUntil = frame + 110;
+                }
+                hudChanged = true;
+            }
         } else {
             if (pressed & KEY_START) {
                 if (!city.reset()) {
@@ -475,17 +1237,27 @@ int main(int argc, char** argv) {
                     while (pmMainLoop()) swiWaitForVBlank();
                     return 1;
                 }
+                pursuit.reset();
                 traffic.reset(city);
                 boat.reset();
                 helicopter.reset();
                 motorcycle.reset();
-                pursuit.reset();
+                alligator.reset();
+                pickups.reset();
+                checkpoints.reset(city.player());
                 avatar.reset();
                 action = {};
-                recoil = 0;
-                display.weapon = Weapon::Fists;
+                recoil = fireWait = 0;
+                weapons.reset();
+                projectile.reset();
                 display.health = HudState::kFullHealth;
-                display.ammo = HudState::kPistolRounds;
+                respawn = Respawn::Idle;
+                missionTimedOut = false;
+                if (mission.active()) {
+                    mission.retryLeg();
+                    mission.saveProgress(checkpoints.number());
+                }
+                messageUntil = 0;
                 facing = city.player().yaw;
             }
             if ((pressed & KEY_X) && action.motion != Motion::Jump && action.motion != Motion::Climb) {
@@ -510,6 +1282,7 @@ int main(int argc, char** argv) {
             const bool boating = boat.occupied();
             const bool piloting = helicopter.occupied();
             const bool riding = motorcycle.occupied();
+            const bool onVehicle = driving || boating || piloting || riding;
             float impact = 0;
             if (driving) {
                 impact = traffic.drive(city, held);
@@ -542,8 +1315,16 @@ int main(int argc, char** argv) {
                 charFaces = avatar.worldTriangleCount();
             } else {
                 const bool wasSwimming = city.swimming();
+                const auto equipped = weapons.equipped();
+                const auto& spec = weaponSpec(equipped);
+                const bool trigger = (pressed & KEY_A) || (spec.automatic && (held & KEY_A));
                 if (!wasSwimming) {
-                    action.input(held, display.weapon == Weapon::Pistol ? pressed & ~KEY_A : pressed);
+                    action.input(held, equipped == Weapon::Fists ? pressed : pressed & ~KEY_A);
+                    if (action.motion == Motion::Idle && weapons.canReload() &&
+                        (tappedReload || (!fireWait && !weapons.rounds() && trigger))) {
+                        action.motion = reloadMotion(equipped);
+                        hudChanged = true;
+                    }
                 }
                 if (!wasSwimming && (pressed & KEY_Y)) {
                     traffic.toggleTarget(city);
@@ -556,24 +1337,41 @@ int main(int argc, char** argv) {
                     const float turn = std::clamp(std::remainder(yaw - oriented.yaw, 2 * kPi), -.18f, .18f);
                     oriented.yaw = std::remainder(oriented.yaw + turn, 2 * kPi);
                     city.setPlayer(oriented);
-                    if (display.weapon == Weapon::Pistol && action.motion == Motion::Idle &&
-                        (pressed & KEY_A) && !recoil && display.ammo) {
-                        --display.ammo;
-                        if (traffic.hitTarget(city)) pursuit.report(city.player());
-                        recoil = 10;
-                    }
                     unsigned strafe = 0;
                     if (held & KEY_LEFT) strafe |= KEY_L;
                     if (held & KEY_RIGHT) strafe |= KEY_R;
                     held = (held & ~(KEY_LEFT | KEY_RIGHT)) | strafe;
                 }
+                const bool throwable = spec.pose == WeaponPose::Throw;
+                const bool missile = spec.attack == Attack::Rocket;
+                const bool readyToFire = !wasSwimming && equipped != Weapon::Fists &&
+                                         action.motion == Motion::Idle && trigger && !fireWait && weapons.rounds();
+                if (readyToFire && throwable && !projectile.flying()) action.motion = Motion::Throw;
+                const bool released = action.motion == Motion::Throw && action.frame == 12;
+                if ((released || (readyToFire && !throwable && (!missile || !projectile.flying()))) && weapons.fire()) {
+#ifdef WEAPONS_VERIFY
+                    city_verify[337] |= 1u << unsigned(equipped);
+#endif
+                    if (released || missile) {
+                        auto from = city.player();
+                        if (locked) from.yaw = std::atan2(locked->x - from.x, locked->y - from.y);
+                        projectile.launch(spec.attack, weapons.model(), from, locked, spec.range);
+                    } else if (traffic.shoot(city, spec)) {
+                        pursuit.report(city.player());
+                    }
+                    recoil = released ? 0 : 10;
+                    fireWait = spec.delay;
+                    hudChanged = true;
+                }
                 const StreetPosition previous = city.player();
                 const Motion requested = motionForKeys(held);
+                const bool reloading = isReload(action.motion);
                 const float step = wasSwimming ? avatar.step(Motion::Swim) * ((held & KEY_B) ? .96f : .62f) :
-                                   action.motion == Motion::Punch ? 0 : avatar.step(requested);
+                                   action.motion == Motion::Punch || action.motion == Motion::Throw || reloading ?
+                                   0 : avatar.step(requested);
                 city.input(held, step);
                 if (!wasSwimming && !city.swimming() &&
-                    (traffic.blocksOnFoot(city.player()) || pursuit.blocksOnFoot(city.player()) ||
+                    (traffic.blocksOnFoot(city.player()) ||
                      helicopter.blocksWalker(city.player()) ||
                      motorcycle.blocksWalker(city.player()))) {
                     auto restored = previous;
@@ -612,6 +1410,10 @@ int main(int argc, char** argv) {
                 } else {
                     if (action.motion == Motion::Punch && action.frame == 8) traffic.punch(city, facing);
                     lift = action.animate(avatar, requested, moved);
+                    if (reloading && action.motion == Motion::Idle) {
+                        weapons.reload();
+                        hudChanged = true;
+                    }
                 }
                 charFaces = avatar.worldTriangleCount();
             }
@@ -621,6 +1423,77 @@ int main(int argc, char** argv) {
                 hudChanged = true;
             }
             city.streamStep();
+            if (projectile.step(city) && traffic.blast(city, projectile.impact(), projectile.radius())) {
+                pursuit.report(city.player());
+                hudChanged = true;
+            }
+            const unsigned biteDamage = alligator.update(city, spawns, display.health && !onVehicle, frame);
+            if (biteDamage) {
+                display.health -= std::min(display.health, biteDamage);
+                std::snprintf(message, sizeof(message), "ALLIGATOR BITE");
+                messageUntil = frame + 90;
+                hudChanged = true;
+            }
+            metro.update();
+            const bool onFoot = display.health && !onVehicle && !city.swimming();
+            const auto beforePickup = weapons.equipped();
+            collected = pickups.update(city, onFoot && lift < 30 && action.motion != Motion::Climb,
+                                       weapons, display.health < HudState::kFullHealth);
+            if (collected) {
+                if (collected & Pickups::Ammo) {
+                    if (weapons.equipped() != beforePickup) {
+                        if (isReload(action.motion) || action.motion == Motion::Throw) {
+                            action = {};
+                            avatar.update(Motion::Idle, 0);
+                        }
+                        recoil = 0;
+                    }
+                    const auto* name = weaponSpec(pickups.collectedWeapon()).name;
+                    if (pickups.collectedDrop() && pickups.collectedRounds()) {
+                        std::snprintf(message, sizeof(message), "%s  +%u AMMO", name, pickups.collectedRounds());
+                    } else {
+                        std::snprintf(message, sizeof(message), "PICKED UP %s", name);
+                    }
+                }
+                if (collected & Pickups::Health) {
+                    const unsigned heal = std::min(Pickups::kHealPerPickup, HudState::kFullHealth - display.health);
+                    display.health += heal;
+                    if (!pickups.collectedDrop()) std::snprintf(message, sizeof(message), "HEALTH +%u", heal);
+                }
+                messageUntil = frame + 95;
+                hudChanged = true;
+            }
+            const bool groundedOnFoot = onFoot && avatar.motion() != Motion::Jump && avatar.motion() != Motion::Climb;
+            const bool checkpointChanged = checkpoints.update(city, groundedOnFoot);
+            if (checkpointChanged) {
+                std::snprintf(message, sizeof(message), "CHECKPOINT %u ACTIVE", checkpoints.number());
+                messageUntil = frame + 120;
+                hudChanged = true;
+            }
+            const auto event = display.health ? mission.update(city, checkpoints, groundedOnFoot) :
+                                                DeliveryMission::Event::None;
+            missionTimedOut = event == DeliveryMission::Event::TimedOut;
+            const char* deliveryMessage = event == DeliveryMission::Event::Accepted ? "DELIVERY STARTED  PICKUP AT FLAG" :
+                event == DeliveryMission::Event::PickedUp ? "PACKAGE PICKED UP  DROP AT FLAG" :
+                event == DeliveryMission::Event::Delivered ? "DELIVERY COMPLETE" : nullptr;
+            if (deliveryMessage || (checkpointChanged && mission.active())) mission.saveProgress(checkpoints.number());
+            if (deliveryMessage) {
+                std::snprintf(message, sizeof(message), "%s", deliveryMessage);
+                messageUntil = frame + 110;
+                hudChanged = true;
+            }
+#ifdef MISSION_VERIFY
+            if (event == DeliveryMission::Event::Accepted) city_verify[283] = frame;
+            if (event == DeliveryMission::Event::PickedUp) city_verify[286] = frame;
+            if (event == DeliveryMission::Event::Delivered) city_verify[289] = frame;
+            city_verify[290] = mission.objective();
+            city_verify[291] = checkpoints.number();
+            city_verify[292] = std::lround(city.player().x);
+            city_verify[293] = std::lround(city.player().y);
+            city_verify[294] = mission.secondsLeft();
+            city_verify[296] = mission.saveAvailable();
+            city_verify[297] = static_cast<unsigned>(mission.progress());
+#endif
             traffic.update(city);
             locked = traffic.target(city.player());
             const bool aerial = piloting && !helicopter.landed();
@@ -630,30 +1503,128 @@ int main(int argc, char** argv) {
                                 driving ? city.chaseCamera(675, 310) :
                                 locked ? city.chaseCamera(425, 238, -150) :
                                 city.swimming() ? city.chaseCamera(365, 160, 0, 19) : city.chaseCamera();
-            pursuit.update(city, traffic, camera, !aerial && !boating && !city.swimming());
+            auto torso = city.player();
+            torso.height += onVehicle ? 115 : city.swimming() ? 74 : 112 + lift;
+            const unsigned policeHit = pursuit.update(city, traffic, camera, !aerial && !boating && !city.swimming(),
+                                                       display.health && !aerial ? &torso : nullptr);
+            locked = traffic.target(city.player());
+            if (policeHit) {
+                const unsigned lost = std::min(display.health, policeHit);
+                display.health -= lost;
+#ifdef COP_VERIFY
+                if (!city_verify[336]) {
+                    city_verify[336] = frame;
+                    city_verify[337] = display.health;
+                }
+                if (!display.health) city_verify[340] = frame;
+#endif
+                std::snprintf(message, sizeof(message), "POLICE HIT  -%u HP", lost);
+                messageUntil = frame + 72;
+                hudChanged = true;
+            }
+            traffic.prepareModels(camera);
             const bool marker = locked && streetVisible(camera, *locked, 210, 3100);
-            const bool onVehicle = driving || boating || piloting || riding;
-            aiming = locked && display.weapon == Weapon::Pistol && !onVehicle &&
-                     !city.swimming() && action.motion == Motion::Idle;
-            aimFaces = (marker ? kMarkerFaces : 0) +
-                       (aiming ? avatar.sidearmFaces() + (recoil >= 8 ? Avatar::kFlashFaces : 0) : 0);
+            const bool reloadPose = isReload(avatar.motion());
+            const bool throwing = avatar.motion() == Motion::Throw;
+            const auto pose = weaponSpec(weapons.equipped()).pose;
+            aiming = weapons.equipped() != Weapon::Fists && onFoot &&
+                     action.motion == Motion::Idle && !reloadPose && !throwing;
+            const bool holding = aiming || (onFoot && (reloadPose || (throwing && action.frame > 0 && action.frame <= 12)));
+            const bool inHand = holding && (pose != WeaponPose::Throw || weapons.rounds());
+            const auto* heldWeapon = inHand ? roster.get(weapons.model(), true) : nullptr;
+#ifdef WEAPONS_VERIFY
+            if (heldWeapon) city_verify[338] |= 1u << unsigned(weapons.equipped());
+            if (projectile.flying()) ++city_verify[350];
+            if (isReload(avatar.motion())) city_verify[351] |= 1u << unsigned(weapons.equipped());
+#endif
+            const bool flash = aiming && heldWeapon && recoil >= 8 && pose != WeaponPose::Throw;
+            aimFaces = (marker ? kMarkerFaces : 0) + (heldWeapon ? heldWeapon->faces(true) : 0) +
+                       (flash ? Avatar::kFlashFaces : 0);
             const bool boatWake = boating && boat.moving();
             const unsigned wakeFaces = city.swimming() || boatWake ? kWakeFaces : 0;
             boatFaces = boat.visible(city, camera) ? boat.triangleCount() : 0;
             helicopterFaces = helicopter.visible(city, camera) ? helicopter.triangleCount() : 0;
             bikeFaces = motorcycle.visible(city, camera) ? motorcycle.triangleCount() : 0;
             const unsigned otherFaces = aimFaces + wakeFaces + boatFaces + helicopterFaces + bikeFaces;
-            const unsigned policeRoom = std::max(0, int(kPolygonBudget) -
+            const bool reinforcementLod = !onVehicle && pursuit.level() >= 3;
+            if (reinforcementLod) charFaces = avatar.worldTriangleCount(true);
+            constexpr int kSceneryReserve = 385;
+            const unsigned localRoom = std::max(0, int(kPolygonBudget) - kSceneryReserve -
                                                     int(charFaces + otherFaces + traffic.drivenFaces()));
-            police = pursuit.plan(camera, policeRoom);
-            const unsigned effects = otherFaces + police.faces;
+            constexpr unsigned kPickupBudget = 98;
+            const auto dropsDraw = pickups.plan(roster, camera, std::min(76u, localRoom), true);
+            const unsigned sceneRoom = localRoom - dropsDraw.triangles;
+            police = pursuit.plan(camera, sceneRoom);
+            const auto hospitalDraw = hospital.plan(roster, city, camera, sceneRoom - police.faces);
+#ifdef LOOT_VERIFY
+            if (pursuit.officerKills && !city_verify[339]) {
+                city_verify[336] = pursuit.officerKills;
+                city_verify[337] = pursuit.shots;
+                city_verify[338] = pursuit.lastDropRounds;
+                city_verify[339] = frame;
+            }
+            city_verify[340] = std::max(int(city_verify[340]), int(pickups.testDropCount()));
+            if (dropsDraw.count) ++city_verify[341];
+            for (const auto& ped : police.foot) if (ped.model && ped.pose >= 36) ++city_verify[342];
+            if (pickups.collectedDrop() && !city_verify[343]) {
+                city_verify[343] = frame;
+                city_verify[344] = pickups.collectedRounds();
+                city_verify[345] = weapons.reserve();
+                city_verify[346] = !pickups.testDropCount();
+                city_verify[349] = weapons.rounds();
+            }
+            if (city_verify[343] && frame == unsigned(city_verify[343]) + 50) {
+                city_verify[347] = weapons.reserve() == unsigned(city_verify[345]) && !pickups.testDropCount();
+            }
+            if (city_verify[343] && frame == unsigned(city_verify[343]) + 110) {
+                city_verify[348] = weapons.rounds() == 12 &&
+                    weapons.reserve() + (12 - city_verify[349]) == unsigned(city_verify[345]);
+            }
+            city_verify[350] = roster.loadErrors();
+            city_verify[351] = pursuit.officerHits;
+            city_verify[354] = pursuit.exits;
+#endif
+#ifdef COP_VERIFY
+            for (const auto& ped : police.foot) {
+                if (ped.model && ped.pose >= 30) ++city_verify[345];
+                if (ped.model && ped.armed) ++city_verify[346];
+                if (ped.flash) ++city_verify[347];
+            }
+            if (hospitalDraw.ambulance && hospitalDraw.medic) ++city_verify[348];
+            city_verify[338] = pursuit.exits;
+            city_verify[339] = pursuit.hits;
+            city_verify[349] = pursuit.shots;
+            city_verify[350] = roster.loadErrors();
+            city_verify[351] = std::max(int(city_verify[351]), int(pursuit.level()));
+            if (const auto* cruiser = pursuit.cruiser()) {
+                ++city_verify[352];
+                const int range = std::lround(std::sqrt(streetDistanceSquared(city.player(), *cruiser)));
+                if (!city_verify[353] || range < city_verify[353]) {
+                    city_verify[353] = range;
+                    city_verify[354] = std::lround(cruiser->x);
+                    city_verify[355] = std::lround(cruiser->y);
+                }
+            }
+#endif
+            const unsigned wildlifeRoom = sceneRoom - police.faces - hospitalDraw.faces;
+            gatorFaces = alligator.prepare(roster, camera, std::min(wildlifeRoom, 155u));
+            trainFaces = metro.prepare(roster, camera, std::min(wildlifeRoom - gatorFaces, 180u));
+            const unsigned propRoomWithProjectile = wildlifeRoom - gatorFaces - trainFaces;
+            const unsigned projectileFaces = projectile.prepare(roster, camera, propRoomWithProjectile);
+            const unsigned propRoom = propRoomWithProjectile - projectileFaces;
+            checkpointDraw = checkpoints.plan(camera, std::min(76u, propRoom), mission.objective());
+            pickupDraw = pickups.plan(roster, camera,
+                                      std::min(kPickupBudget - dropsDraw.triangles, propRoom - checkpointDraw.triangles),
+                                      false);
+            const unsigned effects = otherFaces + police.faces + hospitalDraw.faces + pickupDraw.triangles + checkpointDraw.triangles +
+                                     gatorFaces + trainFaces + projectileFaces + dropsDraw.triangles;
             const auto crowdBudget = [&] (unsigned reserve) {
                 return unsigned(std::max(0, int(kPolygonBudget) - int(charFaces + effects + reserve)));
             };
             crowd = traffic.plan(camera, crowdBudget(onVehicle ? 640 : 500));
             const bool dense = !onVehicle &&
                                (crowd.total() >= 285 || boatFaces + helicopterFaces + bikeFaces + police.faces > 400);
-            const bool avatarLod = boating || piloting || riding || dense;
+            const bool avatarLod = boating || piloting || riding || reinforcementLod || dense;
             if (dense) {
                 charFaces = avatar.worldTriangleCount(true);
                 crowd = traffic.plan(camera, crowdBudget(700));
@@ -661,9 +1632,16 @@ int main(int argc, char** argv) {
             background = city.draw(camera, kPolygonBudget - charFaces - effects - crowd.total(), aerial);
             traffic.draw(crowd, city.renderOriginX(), city.renderOriginY());
             pursuit.draw(police, city.renderOriginX(), city.renderOriginY());
+            hospital.draw(hospitalDraw, city);
+            alligator.draw(city, frame);
+            metro.draw(city);
+            projectile.draw(city);
             if (boatFaces) boat.draw(city.renderOriginX(), city.renderOriginY(), frame);
             if (helicopterFaces) helicopter.draw(city.renderOriginX(), city.renderOriginY());
             if (bikeFaces) motorcycle.draw(city.renderOriginX(), city.renderOriginY());
+            checkpoints.draw(checkpointDraw, city, frame, mission.objective());
+            pickups.draw(pickupDraw, city, frame);
+            pickups.draw(dropsDraw, city, frame);
             if (boatWake) {
                 const auto wake = boat.wake();
                 drawWaterWake(wake, wake.yaw, 1.67f, frame, city.renderOriginX(), city.renderOriginY());
@@ -673,18 +1651,128 @@ int main(int argc, char** argv) {
             }
             if (charFaces) {
                 avatar.drawWorld(character.x - city.renderOriginX(), character.y - city.renderOriginY(),
-                                 character.height, facing, lift, avatarLod, aiming, recoil,
+                                 character.height, facing, lift, avatarLod, heldWeapon, pose, aiming, recoil, flash,
                                  riding ? motorcycle.bank() : 0);
             }
             if (marker) drawTargetMarker(*locked, camera, city.renderOriginX(), city.renderOriginY());
             submitted = background.total() + charFaces + crowd.total() + effects;
         }
+        display.weapon = weapons.equipped();
+        display.ammo = weapons.rounds();
+        display.reserve = weapons.reserve();
 
         while (GFX_BUSY) {}
         int polygons, vertices;
         glGetInt(GL_GET_POLYGON_RAM_COUNT, &polygons);
         glGetInt(GL_GET_VERTEX_RAM_COUNT, &vertices);
 #ifdef CITY_VERIFY
+#ifdef FLEET_VERIFY
+        const auto wanted = pursuit.level();
+        unsigned groundUnits = 0;
+        for (unsigned i = 0; i < wanted; ++i) if (pursuit.cruiser(i)) ++groundUnits;
+        if (wanted) city_verify[335 + wanted] = std::max(int(city_verify[335 + wanted]), int(groundUnits));
+        if (frame == 8) city_verify[341] = wanted == 1 && traffic.targetHits == 1;
+        if (wanted < 5 && pursuit.aircraft()) ++city_verify[342];
+        if (const auto* aircraft = pursuit.aircraft()) {
+            ++city_verify[343];
+            if (streetDistanceSquared(previousAir, *aircraft) > 1) ++city_verify[344];
+            if (groundUnits == Pursuit::kMaxLevel) ++city_verify[345];
+            if (frame > fleetMove && city.crossingCount() > fleetStartCrossings &&
+                pursuit.airDispatches == initialAirDispatches) ++city_verify[349];
+            previousAir = *aircraft;
+        }
+        if (police.air) ++city_verify[346];
+        if (police.air && police.cars) ++city_verify[347];
+        if (frame > fleetMove && frame < fleetReset) city_verify[350] = city.crossingCount() - fleetStartCrossings;
+        if (frame == fleetReset) city_verify[351] = !wanted && !pursuit.cruiser() && !pursuit.aircraft();
+        city_verify[352] = roster.loadErrors();
+        city_verify[353] = pursuit.laneChanges;
+        city_verify[354] = pursuit.airDispatches;
+        city_verify[355] = std::max(int(city_verify[355]), int(police.cars));
+#endif
+#ifdef WANTED_CAP_VERIFY
+        if (frame >= 8 && frame <= 80 && (frame - 8) % 12 == 0) {
+            city_verify[336 + (frame - 8) / 12] = pursuit.level();
+        }
+        if (frame == 5) city_verify[343] = locked != nullptr;
+        if (frame == 80) city_verify[344] = traffic.targetHits;
+        if (pursuit.level() == Pursuit::kMaxLevel && pursuit.cruiser()) ++city_verify[345];
+        if (pursuit.level() == Pursuit::kMaxLevel && police.faces) ++city_verify[346];
+        if (frame == 280) city_verify[347] = !pursuit.level() && !pursuit.cruiser();
+#endif
+#ifdef WEAPONS_VERIFY
+        if (collected & Pickups::Ammo) city_verify[336] |= 1u << unsigned(pickups.collectedWeapon());
+        if (frame == 5) city_verify[339] = display.ammo == 11 && display.weapon == Weapon::Pistol;
+        if (frame == 13) city_verify[340] = display.reserve == 12;
+        if (frame == 30) city_verify[341] = display.weapon == Weapon::AK47 && display.ammo == 30 && display.reserve == 34;
+        if (frame == 55) city_verify[342] = display.ammo == 27;
+        if (frame == 58) city_verify[343] = display.weapon == Weapon::Fists;
+        if (frame == 61) city_verify[344] = display.weapon == Weapon::Pistol && display.ammo == 11 && display.reserve == 12;
+        if (frame == 65) city_verify[345] = display.weapon == Weapon::AK47 && display.ammo == 27 && display.reserve == 34;
+        if (frame == 125) city_verify[346] = display.ammo == 30 && display.reserve == 31;
+        if (frame == 345) city_verify[347] = display.weapon == Weapon::Grenade && display.ammo == 63 && !display.reserve;
+        if (frame == 416) city_verify[348] = display.weapon == Weapon::Molotov && display.ammo == 63 && !display.reserve;
+        if (frame == 449) city_verify[349] = display.weapon == Weapon::RPG && display.ammo == 0 && display.reserve == 4;
+        if (frame == 566) {
+            city_verify[352] = weapons.testSlot(Weapon::RPG).rounds == 1 && weapons.testSlot(Weapon::RPG).reserve == 3;
+            city_verify[353] = weapons.testSlot(Weapon::Uzi).rounds == 31 && weapons.testSlot(Weapon::Uzi).reserve == 32 &&
+                               weapons.testSlot(Weapon::Shotgun).rounds == 7 && !weapons.testSlot(Weapon::Shotgun).reserve &&
+                               weapons.testSlot(Weapon::Sniper).rounds == 4 && !weapons.testSlot(Weapon::Sniper).reserve &&
+                               weapons.testSlot(Weapon::Flame).rounds == 63 && !weapons.testSlot(Weapon::Flame).reserve;
+        }
+        city_verify[354] = roster.loadErrors();
+        if (frame == 558) city_verify[355] = locked != nullptr;
+        if (frame == 560) city_verify[356] = traffic.targetHits;
+#endif
+#ifdef SPAWNS_VERIFY
+        if (frame == 65 && (collected & Pickups::Health)) city_verify[343] = display.health;
+        if (frame == 115 && (collected & Pickups::Ammo)) city_verify[346] = display.reserve;
+        if (frame >= 150 && frame < 215 && motorcycle.variant() != Roster::kNone &&
+            authoredVehicle(motorcycle.testPosition())) city_verify[348] = 1;
+        if (frame >= 220 && frame < 290 && helicopter.variant() != Roster::kNone &&
+            authoredVehicle(helicopter.testPosition())) city_verify[350] = 1;
+        if (frame >= 290 && frame < 384 && boat.variant() != Roster::kNone &&
+            authoredVehicle(boat.testPosition())) city_verify[352] = 1;
+        if (frame >= 290 && frame < 384 && alligator.position()) ++city_verify[356];
+        if (frame >= 384 && gatorFaces) ++city_verify[357];
+        if ((frame >= 50 && frame < 65) || (frame >= 100 && frame < 115)) {
+            const unsigned slot = frame < 65 ? 359 : 360;
+            city_verify[slot] = std::max(int(city_verify[slot]), int(pickupDraw.triangles));
+        }
+        city_verify[358] = roster.loadErrors();
+#endif
+#ifdef ROSTER_VERIFY
+        if (!worldDraw && frame >= 1 && frame <= roster.size() && submitted) ++city_verify[309];
+        if (worldDraw) {
+            city_verify[311] = city_verify[313] ? std::min(int(city_verify[311]), int(submitted)) : submitted;
+            city_verify[312] = std::max(int(city_verify[312]), int(submitted));
+            ++city_verify[313];
+            city_verify[314] = roster.loadCount();
+            city_verify[315] = roster.loadErrors();
+            const auto visibleCars = traffic.testVisibleCars(crowd), visiblePeople = traffic.testVisiblePeople(crowd);
+            city_verify[316] = std::max(int(city_verify[316]), int(visibleCars));
+            city_verify[317] = std::max(int(city_verify[317]), int(visiblePeople));
+            if (frame >= 185 && frame < 226 && traffic.driving()) {
+                city_verify[319] = 1;
+                if (streetDistanceSquared(city.player(), catalogCarStart) > 170 * 170) city_verify[320] = 1;
+            }
+            if (motorcycle.variant() == testingBike && motorcycle.occupied()) {
+                city_verify[321] = 1;
+                if (motorcycle.speedKmh() > 3) city_verify[322] = 1;
+            }
+            if (helicopter.variant() == testingHeli && helicopter.occupied()) {
+                city_verify[323] = 1;
+                if (!helicopter.landed() && helicopter.altitudeMeters() > 1) city_verify[324] = 1;
+            }
+            if (boat.variant() == testingBoat && boat.occupied()) {
+                city_verify[325] = 1;
+                if (boat.speedKmh() > 3) city_verify[326] = 1;
+            }
+            if (gatorFaces) ++city_verify[327];
+            if (trainFaces) ++city_verify[329];
+            if (gatorFaces && visibleCars && visiblePeople) ++city_verify[330];
+        }
+#endif
         city_verify[1] = 4;
         city_verify[5] = frame + 1;
         if (!inspection) {
@@ -723,7 +1811,95 @@ int main(int argc, char** argv) {
         static StreetPosition exitSpot, reverseStart;
         const auto& p = city.player();
 #ifdef HUD_VERIFY
-#ifdef VITALS_VERIFY
+#if defined(LANES_VERIFY)
+        city_verify[252] = roads.laneCount();
+        if (frame == 270) {
+            city_verify[253] = traffic.laneSamples;
+            city_verify[254] = traffic.junctionTurns;
+            city_verify[255] = traffic.laneChanges;
+        }
+        if (frame == 288) city_verify[256] = traffic.targetHits && pursuit.level();
+        if (frame == 384) city_verify[258] = pursuit.spawns;
+        if (frame >= 385 && frame < junctionTestFrame) {
+            city_verify[259] = pursuit.completedPasses;
+            city_verify[260] = pursuit.routesFound;
+            city_verify[262] = city.crossingCount() - initialCrossings;
+            city_verify[264] = pursuit.passes;
+            city_verify[265] = pursuit.laneChanges;
+            if (const auto* cruiser = pursuit.cruiser(); cruiser && pursuit.spawns == testSpawnCount) {
+                const int cell = city.testSector(*cruiser);
+                if (cell >= 0 && cell != lastCruiserCell && lastCruiserCell >= 0) ++city_verify[261];
+                lastCruiserCell = cell;
+                city_verify[266] = std::lround(cruiser->x);
+                city_verify[267] = std::lround(cruiser->y);
+                city_verify[263] = std::lround(std::sqrt(streetDistanceSquared(*cruiser, p)));
+                if (frame >= 700 && police.faces) ++city_verify[268];
+            }
+        }
+        if (frame >= junctionTestFrame && city_verify[269]) {
+            city_verify[270] = traffic.junctionWaits - initialWaits;
+            if (traffic.testClearedJunction(1, testWest)) city_verify[271] = 1;
+            if (traffic.testClearedJunction(2, testSouth)) city_verify[272] = 1;
+            traffic.testPosition(1, &city_verify[274]);
+            traffic.testPosition(2, &city_verify[277]);
+        }
+#elif defined(CHECKPOINT_VERIFY)
+        static StreetPosition crash;
+        static unsigned savedWanted = 0, deathReads = 0;
+        if (!frame) city_verify[228] = checkpoints.number() == 1 && display.health == 100;
+        if (frame == 10) city_verify[229] = display.ammo == 11 && traffic.targetHits == 1;
+        if (frame == 44) city_verify[230] = display.reserve == 12;
+        if (frame == 45) city_verify[232] = checkpoints.number() == 1;
+        if (frame == 63) city_verify[233] = checkpoints.number() == 2;
+        if (frame == 220) city_verify[234] = checkpoints.number() == 2;
+        if (frame == 264) city_verify[235] = traffic.driving();
+        city_verify[236] = std::max(int(city_verify[236]), int(checkpointDraw.triangles));
+        if (!display.health && !city_verify[237]) {
+            city_verify[237] = frame;
+            crash = p;
+            savedWanted = pursuit.level();
+            deathReads = city.readCount(0) + city.readCount(1);
+            city_verify[238] = traffic.driving() && streetDistanceSquared(p, checkpoints.current()) > 6000 * 6000;
+        }
+        if (city_verify[237] && !city_verify[239] && display.health) {
+            city_verify[239] = frame;
+            city_verify[240] = display.health == 100 && checkpoints.number() == 2 && !traffic.driving() &&
+                               streetDistanceSquared(p, checkpoints.current()) < 330 * 330;
+            city_verify[241] = display.ammo == 11 && display.reserve == 12 && display.weapon == Weapon::Pistol;
+            const auto* ammo = pickups.nearest(Pickups::Ammo, {});
+            city_verify[242] = ammo && ammo->x != 240;
+            city_verify[243] = traffic.blocksRoadVehicle(crash, 0);
+            city_verify[244] = savedWanted && pursuit.level() == savedWanted;
+            city_verify[245] = city.readCount(0) + city.readCount(1) - deathReads;
+        }
+        if (frame == 720) city_verify[246] = checkpoints.number() == 1 && !display.reserve &&
+                                           display.ammo == 12 && streetDistanceSquared(p, checkpoints.current()) < 1;
+#elif defined(SUPPLIES_VERIFY)
+        if (frame == 8) city_verify[208] = display.ammo == 11 && !display.reserve && recoil == 10;
+        if (frame == 20) city_verify[209] = display.ammo == 11 && !display.reserve && action.motion == Motion::Idle;
+        if (collected & Pickups::Ammo && !city_verify[210]) city_verify[210] = frame;
+        if (frame == 76) city_verify[211] = display.ammo == 11 && display.reserve == 12;
+        if (frame == 80) city_verify[212] = action.motion == Motion::Reload && avatar.motion() == Motion::Reload;
+        if (frame == 86) city_verify[213] = display.ammo == 11 && display.reserve == 12 && !recoil;
+        if (frame == 117) city_verify[214] = display.ammo == 12 && display.reserve == 11 && action.motion == Motion::Idle;
+        if (frame == 151) city_verify[215] = display.weapon == Weapon::Fists && action.motion == Motion::Idle &&
+                                           display.ammo == 11 && display.reserve == 11;
+        if (frame == 160) {
+            const auto* health = pickups.nearest(Pickups::Health, p);
+            city_verify[216] = display.health == 100 && health && streetDistanceSquared(p, *health) < 1;
+        }
+        if (frame == 166) city_verify[217] = (collected & Pickups::Health) && display.health == 100;
+        if (frame == 174) city_verify[218] = action.motion == Motion::Reload && !display.ammo && display.reserve == 7;
+        if (frame == 211) city_verify[219] = display.ammo == 7 && !display.reserve && action.motion == Motion::Idle;
+        if (frame == 220) {
+            const auto* ammo = pickups.nearest(Pickups::Ammo, p);
+            city_verify[220] = display.ammo == 12 && !display.reserve && ammo && ammo->x == 240;
+        }
+        city_verify[221] = std::max(int(city_verify[221]), int(pickupDraw.triangles));
+        if (frame == 264) city_verify[222] = traffic.driving();
+        if (frame == 600) city_verify[223] = city.crossingCount();
+        if (frame == 85) city_verify[224] = aimFaces;
+#elif defined(VITALS_VERIFY)
         if (frame == 4) city_verify[184] = locked && !aiming && display.ammo == HudState::kPistolRounds;
         if (frame == 10) city_verify[197] = display.ammo == 11 && traffic.targetHits == 1 && recoil == 10;
         if (frame == 11) city_verify[198] = display.ammo == 11 && traffic.targetHits == 1 && recoil == 9;
@@ -956,9 +2132,9 @@ int main(int argc, char** argv) {
         glFlush(0);
         swiWaitForVBlank();
 #ifdef CITY_VERIFY
-        if (frame == CITY_CAPTURE_FRAME) REG_DISPCAPCNT = DCAP_BANK(3) | DCAP_ENABLE | DCAP_SIZE(3);
+#ifdef CITY_CAPTURE_FRAME
         if (frame == CITY_CAPTURE_FRAME + 1) {
-            city_verify[29] = !(REG_DISPCAPCNT & DCAP_ENABLE);
+            city_verify[29] = 0;
             city_verify[30] = submitted;
             city_verify[31] = unsigned(avatar.motion());
             city_verify[32] = traffic.driving();
@@ -975,11 +2151,16 @@ int main(int argc, char** argv) {
             city_verify[179] = police.faces;
         }
 #endif
+#endif
         display.submitted = submitted;
         display.polygons = polygons;
         if (frame % 6 == 0 || hudChanged || (pressed & (KEY_A | KEY_X | KEY_Y | KEY_START))) {
             display.target = locked;
-            display.police = pursuit.cruiser();
+            display.ammoPickup = pickups.nearest(Pickups::Ammo, city.player());
+            display.healthPickup = pickups.nearest(Pickups::Health, city.player());
+            updateMissionHud();
+            display.nextCheckpoint = checkpoints.otherNearby(city.player());
+            display.reloading = isReload(action.motion);
             display.wanted = pursuit.level();
             const auto travel = travelMode(traffic, boat, helicopter, motorcycle);
             switch (travel) {
@@ -989,15 +2170,15 @@ int main(int argc, char** argv) {
                     break;
                 case Travel::Boat:
                     std::snprintf(status, sizeof(status), "BOAT %d KMH", boat.speedKmh());
-                    display.prompt = "X LEAVE SPEEDBOAT";
+                    display.prompt = "X LEAVE BOAT";
                     break;
                 case Travel::Bike:
                     std::snprintf(status, sizeof(status), "BIKE %d KMH", motorcycle.speedKmh());
-                    display.prompt = "X LEAVE DIRT BIKE";
+                    display.prompt = "X LEAVE MOTORCYCLE";
                     break;
                 case Travel::Taxi:
-                    std::snprintf(status, sizeof(status), "TAXI %d KMH", traffic.speedKmh());
-                    display.prompt = "X LEAVE TAXI";
+                    std::snprintf(status, sizeof(status), "CAR %d KMH", traffic.speedKmh());
+                    display.prompt = "X LEAVE CAR";
                     break;
                 case Travel::Foot:
                     if (locked) {
@@ -1010,19 +2191,49 @@ int main(int argc, char** argv) {
                         (boat.inReach(city.player()) ? "X BOARD SPEEDBOAT" : "HOLD B TO SWIM FASTER") :
                         helicopter.inReach(city.player()) ? "X BOARD HELICOPTER" :
                         motorcycle.inReach(city.player()) ? "X TAKE DIRT BIKE" : traffic.prompt(city.player());
-                    if (!*display.prompt) display.prompt = display.weapon == Weapon::Fists ?
-                        "A PUNCH  /  Y LOCK" : "Y LOCK  /  A FIRE";
-                    if (!city.swimming() && display.weapon == Weapon::Pistol && !display.ammo) {
-                        display.prompt = "OUT OF AMMO";
+                    if (!*display.prompt) display.prompt = missionHint(mission.progress());
+                    if (!city.swimming() && display.weapon != Weapon::Fists && !display.ammo) {
+                        display.prompt = weapons.canReload() ? "A OR TAP AMMO TO RELOAD" : "OUT OF AMMO  FIND SUPPLIES";
                     }
                     break;
             }
-            if (!display.health) display.prompt = "OUT OF HEALTH  START RESET";
-            if (inspection) display.prompt = "SELECT RETURN TO STREET";
+            if (frame < messageUntil) display.prompt = message;
+            if (display.reloading) display.prompt = "RELOADING";
+            if (!display.health) display.prompt = "RESPAWNING AT DOWNTOWN HOSPITAL";
+            if (inspection) display.prompt = catalogHint;
             hud.draw(city, display);
         }
 #ifdef HUD_VERIFY
-#ifdef VITALS_VERIFY
+#if defined(LOOT_VERIFY)
+        if ((city_verify[339] && frame == unsigned(city_verify[339]) + 25) || frame == unsigned(city_verify[343])) {
+            auto& pixels = hud_verify_pixels[frame == unsigned(city_verify[343]) ? 1 : 0];
+#elif defined(COP_VERIFY)
+        if (frame == unsigned(city_verify[336]) || frame == unsigned(city_verify[341])) {
+            auto& pixels = hud_verify_pixels[frame == unsigned(city_verify[336]) ? 0 : 1];
+#elif defined(FLEET_VERIFY)
+        if (frame == 130 || frame == 694) {
+            auto& pixels = hud_verify_pixels[frame == 130 ? 0 : 1];
+#elif defined(WANTED_CAP_VERIFY)
+        if (frame == 80 || frame == 280) {
+            auto& pixels = hud_verify_pixels[frame == 80 ? 0 : 1];
+#elif defined(WEAPONS_VERIFY)
+        if (frame == 34 || frame == 61) {
+            auto& pixels = hud_verify_pixels[frame == 34 ? 0 : 1];
+#elif defined(MISSION_VERIFY)
+        if ((city_verify[283] && frame == unsigned(city_verify[283])) ||
+            (city_verify[286] && frame == unsigned(city_verify[286])) ||
+            (city_verify[289] && frame == unsigned(city_verify[289]))) {
+            auto& pixels = hud_verify_pixels[frame == unsigned(city_verify[283]) ? 0 : 1];
+#elif defined(LANES_VERIFY)
+        if (frame == 267 || frame == 920) {
+            auto& pixels = hud_verify_pixels[frame == 267 ? 0 : 1];
+#elif defined(CHECKPOINT_VERIFY)
+        if (frame == 64 || (city_verify[239] && frame == unsigned(city_verify[239]))) {
+            auto& pixels = hud_verify_pixels[frame == 64 ? 0 : 1];
+#elif defined(SUPPLIES_VERIFY)
+        if (frame == 89 || frame == 167) {
+            auto& pixels = hud_verify_pixels[frame == 89 ? 0 : 1];
+#elif defined(VITALS_VERIFY)
         if (frame == 143 || (city_verify[205] && frame == unsigned(city_verify[205]))) {
             auto& pixels = hud_verify_pixels[frame == 143 ? 0 : 1];
 #else
@@ -1034,6 +2245,7 @@ int main(int argc, char** argv) {
         }
 #endif
         if (recoil) --recoil;
+        if (fireWait) --fireWait;
         ++frame;
     }
     return 0;

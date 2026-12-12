@@ -35,17 +35,30 @@ bool Motorcycle::load() {
 }
 
 void Motorcycle::reset() {
-    bike = {StreetPosition{-630, -235, 0, -kPi / 2}};
+    bike = {};
     lean = 0;
     placed = mounted = false;
+    visual = nullptr;
+    variantId = Roster::kNone;
 }
 
-bool Motorcycle::place(const City& city) {
-    if (placed) return true;
-    auto p = bike.position;
-    if (!city.placeVehicle(p, RoadVehicle::Motorcycle)) return false;
-    bike.position = p;
-    return placed = true;
+bool Motorcycle::assignSpawn(const City& city, const Traffic& traffic, const SpawnMap& spawns, Roster::Id id) {
+    if (mounted) return false;
+    if (id == Roster::kNone && placed &&
+        streetDistanceSquared(bike.position, city.player()) < 4900 * 4900) return true;
+    const auto choice = spawns.nearest(city.player(), Roster::Kind::Bike, 270, 4300, false, id,
+        [&](const SpawnMap::Point&, StreetPosition& p, Roster::Id) {
+            return city.placeVehicle(p, RoadVehicle::Motorcycle) && !traffic.blocksRoadVehicle(p, 85);
+        });
+    if (!choice.point) {
+        if (id == Roster::kNone) reset();
+        return false;
+    }
+    bike = Vehicle{choice.position};
+    lean = 0;
+    placed = true;
+    variantId = choice.asset;
+    return true;
 }
 
 bool Motorcycle::aroundBike(const StreetPosition& p, float width, float length) const {
@@ -58,7 +71,7 @@ bool Motorcycle::aroundBike(const StreetPosition& p, float width, float length) 
 }
 
 bool Motorcycle::inReach(const StreetPosition& person) const {
-    return !mounted && aroundBike(person, 168, 236);
+    return placed && !mounted && aroundBike(person, 168, 236);
 }
 
 bool Motorcycle::blocksWalker(const StreetPosition& person) const {
@@ -66,7 +79,7 @@ bool Motorcycle::blocksWalker(const StreetPosition& person) const {
 }
 
 bool Motorcycle::mount(City& city) {
-    if (city.swimming() || !inReach(city.player()) || !place(city)) return false;
+    if (city.swimming() || !inReach(city.player())) return false;
     mounted = true;
     city.setPlayer(bike.position);
     return true;
@@ -76,12 +89,16 @@ bool Motorcycle::dismount(City& city, const Traffic& traffic) {
     for (auto p : {streetOffset(bike.position, -108, -22), streetOffset(bike.position, 108, -22),
                    streetOffset(bike.position, 0, -159), streetOffset(bike.position, 0, 164)}) {
         if (!city.placeOnFoot(p) || traffic.blocksOnFoot(p)) continue;
-        mounted = false;
-        bike.speed = bike.steering = lean = 0;
+        park();
         city.setPlayer(p);
         return true;
     }
     return false;
+}
+
+void Motorcycle::park() {
+    mounted = false;
+    bike.speed = bike.steering = lean = 0;
 }
 
 float Motorcycle::ride(City& city, const Traffic& traffic, unsigned held) {
@@ -101,19 +118,25 @@ float Motorcycle::ride(City& city, const Traffic& traffic, unsigned held) {
     return impact;
 }
 
-bool Motorcycle::visible(const City& city, const StreetCamera& camera) {
-    return mounted || (streetVisible(camera, bike.position, 165, 6200) && place(city));
+bool Motorcycle::visible(const City&, const StreetCamera& camera) {
+    distant = !mounted && streetDistanceSquared(bike.position, {camera.x, camera.y}) > 2100 * 2100;
+    return visual && placed && (mounted || streetVisible(camera, bike.position, 165, 6200));
 }
 
 StreetPosition Motorcycle::rider() const {
+    const auto& chair = visual ? visual->riderOffset() : seat;
     const float s = std::sin(lean), c = std::cos(lean);
-    auto p = streetOffset(bike.position, seat[0] * c + seat[2] * s, seat[1]);
-    p.height += seat[2] * c - seat[0] * s;
+    auto p = streetOffset(bike.position, chair[0] * c + chair[2] * s, chair[1]);
+    p.height += chair[2] * c - chair[0] * s;
     return p;
 }
 
 void Motorcycle::draw(int originX, int originY) const {
     const auto& p = bike.position;
+    if (visual) {
+        visual->draw(p, originX, originY, 45, distant, 0, bike.roll, bike.steering, lean);
+        return;
+    }
     glPushMatrix();
     glTranslatef32(std::lround((p.x - originX) * kWorldFixed),
                    std::lround((p.height + 1) * kWorldFixed), std::lround((originY - p.y) * kWorldFixed));

@@ -38,17 +38,21 @@ function transform(position, rotation, [a, b, c]) {
   ];
 }
 
-function readRig(b) {
+function readRig(b, geometryIndex = 0, controllerIndex = 0) {
   const header = u32(b, 0x20);
-  const mesh = u32(b, 0x28);
-  const controller = u32(b, header + 112);
+  const mesh = u32(b, 0x28) + 16 * geometryIndex;
+  const geometry = u32(b, header + 104) + 16 * geometryIndex;
+  const primitive = u32(b, geometry + 12);
+  const stride = u32(b, u32(b, primitive + 8));
+  const controller = u32(b, header + 112) + 12 * controllerIndex;
   const skin = u32(b, controller + 8);
   const scene = u32(b, header + 144);
-  const vertexCount = u32(b, mesh) / 32;
+  const vertexCount = u32(b, mesh) / stride;
   const vertices = u32(b, mesh + 4);
   const jointCount = u32(b, skin + 116);
   const influencesPerVertex = u32(b, skin + 124) / vertexCount;
-  if (!vertexCount || vertexCount > 600 || jointCount !== 21 || u32(b, skin) !== jointCount * 16 ||
+  if (![32, 36].includes(stride) || !vertexCount || vertexCount > 1000 || jointCount < 16 || jointCount > 32 ||
+      u32(b, skin) !== jointCount * 16 ||
       ![2, 4].includes(influencesPerVertex)) {
     throw new Error('Unexpected character skin layout');
   }
@@ -59,7 +63,7 @@ function readRig(b) {
     inverse: floats(b, inverse + 64 * i, 16),
   }));
   const points = Array.from({length: vertexCount}, (_, i) => {
-    const vertex = vertices + 32 * i;
+    const vertex = vertices + stride * i;
     const record = u32(b, skin + 128) + 4 * influencesPerVertex * i;
     const weights = floats(b, record + 4, influencesPerVertex - 1);
     weights.push(1 - weights.reduce((sum, w) => sum + w, 0));
@@ -85,8 +89,7 @@ function readRig(b) {
     bone.node = nodes.findIndex(node => node.sid === bone.name);
     if (bone.node < 0) throw new Error('Missing joint ' + bone.name);
   }
-  const geometry = u32(b, header + 104);
-  const materialGroup = u32(b, u32(b, geometry + 12) + 16);
+  const materialGroup = u32(b, primitive + 16);
   const count = u32(b, materialGroup + 32);
   if (count % 3 || count * 2 > u32(b, mesh + 8)) throw new Error('Invalid rig triangle list');
   const start = u32(b, mesh + 12);
@@ -150,7 +153,7 @@ function readClips(b) {
   return {clips, pose};
 }
 
-function skinPose(rig, pose, drift = [0, 0, 0]) {
+function poseMatrices(rig, pose, drift = [0, 0, 0]) {
   const matrices = [];
   rig.nodes.forEach((node, i) => {
     const change = pose.get(node.name) ?? {};
@@ -161,9 +164,13 @@ function skinPose(rig, pose, drift = [0, 0, 0]) {
     );
     matrices[i] = node.parent < 0 ? local : matrixProduct(matrices[node.parent], local);
   });
+  return matrices;
+}
+
+function skinPose(rig, pose, drift = [0, 0, 0], matrices = poseMatrices(rig, pose, drift)) {
   const jointMatrices = rig.bones.map(bone => matrixProduct(matrices[bone.node], bone.inverse));
   return rig.points.map(vertex => vertex.influences.reduce((sum, {joint, weight}) =>
     add(sum, scale(transformPoint(jointMatrices[joint], vertex.position), weight)), [0, 0, 0]));
 }
 
-module.exports = {readRig, readClips, skinPose, lerp, subtract};
+module.exports = {readRig, readClips, poseMatrices, skinPose, lerp, subtract, transformPoint};

@@ -1,6 +1,6 @@
 // Collapse nearby source positions. Keep each surviving corner's atlas
 // coordinate, including where the original mesh splits a texture seam.
-function simplify(points, indices, target, maxCell) {
+function simplify(points, indices, target, maxCell, minimumFraction = .7) {
   let best;
   for (let cell = maxCell / 40; cell <= maxCell; cell += maxCell / 40) {
     for (const bias of [0, .25, .5, .75]) {
@@ -31,7 +31,7 @@ function simplify(points, indices, target, maxCell) {
         seen.add(key);
         faces.push(corners);
       }
-      if (faces.length <= target && faces.length >= target * .7 &&
+      if (faces.length <= target && faces.length >= target * minimumFraction &&
           (!best || error < best.error)) best = {faces, error};
     }
   }

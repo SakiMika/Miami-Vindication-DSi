@@ -6,7 +6,7 @@ const repeatMaps = new Set([
   'parking_lot_blank.tga', 'sm_pool_inside.tga', 'ground_00.tga', 'ground_01.tga',
   'fence02.tga', 'MetroMover_00.tga', 'grafitti_tags_01_00.tga', 'fields_cap.tga',
   'concretepost.TGA', 'concrete_00.tga', 'concrete_01.tga', 'concrete_02.tga',
-  'tile.tga', 'entrance.tga', 'fields.tga', 'water_lo.tga',
+  'tile.tga', 'entrance.tga', 'fields.tga', 'water_lo.tga', 'swamp_water.tga', 'water.tga',
 ]);
 const narrowMaps = new Set(['parking_lot_blank.tga', 'sm_pool_inside.tga', 'MetroMover_00.tga']);
 const avatarBytes = 20480;
@@ -15,8 +15,10 @@ const boatBytes = 8192;
 const helicopterBytes = 8192;
 const motorcycleBytes = 5120;
 const policeBytes = 5120;
+const medkitBytes = 1024;
+const checkpointBytes = 128;
 const budget = 256 * 1024 - avatarBytes - vehicleBytes - boatBytes - helicopterBytes - motorcycleBytes -
-  policeBytes - 4096 - 512;
+  policeBytes - medkitBytes - checkpointBytes - 4096 - 512;
 
 function planWorldTextures(atlasPath, pages) {
   let bytes = 0;

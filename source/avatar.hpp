@@ -6,24 +6,26 @@
 #include <vector>
 
 #include "mesh.hpp"
+#include "weapons.hpp"
 
 enum class Motion : unsigned {
-    Idle, Walk, Run, BackWalk, BackRun, Punch, Jump, SwimIdle, Swim, Climb, Seated, BikeRide, BikeReverse, Count
+    Idle, Walk, Run, BackWalk, BackRun, Punch, Jump, SwimIdle, Swim, Climb, Seated, BikeRide, BikeReverse,
+    Reload, ReloadRifle, ReloadHigh, ReloadFlame, ReloadRocket, Throw, Count
 };
 
 Motion motionForKeys(unsigned held);
 const char* motionName(Motion motion);
+Motion reloadMotion(Weapon weapon);
+constexpr bool isReload(Motion motion) { return motion >= Motion::Reload && motion <= Motion::ReloadRocket; }
 
 class Avatar {
 public:
-    static constexpr unsigned kSidearmTextureBytes = 512;
     static constexpr unsigned kFlashFaces = 2;
     bool load();
     void reset();
     void update(Motion motion, float moved, float actionProgress = 0);
     void drawWorld(float x, float y, float height, float yaw, float lift, bool lod,
-                   bool aiming, unsigned recoil, float lean = 0);
-    unsigned sidearmFaces() const { return sidearm.count(); }
+                   const Roster::Model* weapon, WeaponPose pose, bool aiming, unsigned recoil, bool flash, float lean = 0);
     unsigned drawInspection(unsigned part) const;
     unsigned triangleCount(bool lod = false) const { return lod ? body[1].count() + shadow.count() : triangles; }
     unsigned worldTriangleCount(bool lod = false) const;
@@ -39,9 +41,11 @@ private:
     static constexpr unsigned kVertices = 486;
     static constexpr unsigned kClipCount = unsigned(Motion::Count);
     using Pose = std::array<coast::Point, kVertices>;
+    using Grip = std::array<s16, 12>;
 
     struct Clip {
         std::vector<Pose> poses;
+        std::vector<Grip> grips;
         unsigned duration = 0;
         unsigned travel256 = 0;
     };
@@ -67,11 +71,13 @@ private:
     std::array<Clip, kClipCount> clips;
     std::array<Mesh, 2> inspection;
     std::array<Mesh, 2> body;
-    bool loadSidearm();
-    bool groundShadow() const { return active < Motion::SwimIdle; }
-    Mesh shadow, sidearm;
+    bool groundShadow() const { return active < Motion::SwimIdle || active >= Motion::Reload; }
+    Mesh shadow;
     std::array<std::vector<CommandVertex>, 2> targets;
-    Pose current{}, blendFrom{}, aim{};
+    Pose current{}, blendFrom{};
+    struct Aim { Pose pose; Grip grip; };
+    std::array<Aim, unsigned(WeaponPose::Count)> aims{};
+    m4x3 actionGrip{};
     Motion active = Motion::Idle;
     unsigned blendRemaining = 0;
     unsigned triangles = 0;

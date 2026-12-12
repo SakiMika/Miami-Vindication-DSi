@@ -14,7 +14,7 @@ constexpr unsigned kWordsPerFace = 12;
 constexpr unsigned kReadSlice = 8192;
 constexpr unsigned kMaxSectorBytes = 512 * 1024;
 constexpr unsigned kAvatarTextureBytes = 20480;
-constexpr unsigned kTextureBytes = 256 * 1024;
+constexpr unsigned kTextureBytes = 384 * 1024;
 constexpr std::array<unsigned, 2> kCacheCapacity{24, 80};
 constexpr std::array<unsigned, 2> kWindowSquared{5, 20};
 constexpr int kDetailViewDistance = 16200;
@@ -28,7 +28,7 @@ constexpr float kPi = 3.14159265f;
 constexpr u8 kWalkable = 1;
 constexpr u8 kWall = 2;
 constexpr u8 kWater = 4;
-constexpr unsigned kOceanMaterial = 77;
+constexpr unsigned kFirstWaterMaterial = 77;
 constexpr float kMinDryHeight = 5;
 constexpr float kShoreExitHeight = 18;
 constexpr float kShoreReach = 232;
@@ -261,7 +261,7 @@ bool City::finishSector() {
         const unsigned commandBytes = 4 * (2 + tile.faces * kWordsPerFace);
         const unsigned collisionBytes = sizeof(Collider) * tile.colliders;
         if (!tile.faces || tile.faces > kFacesPerTile || tile.colliders > tile.faces ||
-            (pendingLayer == kLod && tile.colliders && tile.material != kOceanMaterial) ||
+            (pendingLayer == kLod && tile.colliders && tile.material < kFirstWaterMaterial) ||
             tile.material >= textures.size() || !textures[tile.material] ||
             tile.commandsOffset != next || commandBytes > sector.bytes - next ||
             tile.collisionOffset != next + commandBytes ||
@@ -340,6 +340,16 @@ bool City::startAt(float x, float y, float height, float yaw) {
     while (streamStep()) {}
     return currentSector != kNoSector && layers[kDetail].cells[currentSector].loaded() &&
            findFloor(x, y, height, position.height);
+}
+
+City::Arrival City::prepareArrival() {
+    const unsigned sector = sectorAt(position.x, position.y);
+    if (sector == kNoSector) return Arrival::Unavailable;
+    streamStep();
+    const auto& detail = layers[kDetail].cells[sector];
+    const auto& lod = layers[kLod].cells[sector];
+    if (!detail.bytes || detail.failed) return Arrival::Unavailable;
+    return detail.loaded() && (lod.loaded() || !lod.bytes || lod.failed) ? Arrival::Ready : Arrival::Loading;
 }
 
 bool City::reset() {
@@ -461,20 +471,37 @@ bool City::touchesWall(float worldX, float worldY, float ground, float radius) c
 }
 
 bool City::placeOnFoot(StreetPosition& candidate) const {
-    const unsigned sector = sectorAt(candidate.x, candidate.y);
-    if (sector == kNoSector || !layers[kDetail].cells[sector].loaded()) return false;
-    return findFloor(candidate.x, candidate.y, candidate.height, candidate.height) &&
+    return collisionReady(candidate) && findFloor(candidate.x, candidate.y, candidate.height, candidate.height) &&
            !touchesWall(candidate.x, candidate.y, candidate.height);
+}
+
+bool City::collisionReady(const StreetPosition& point) const {
+    const unsigned sector = sectorAt(point.x, point.y);
+    return sector != kNoSector && layers[kDetail].cells[sector].loaded();
+}
+
+namespace {
+constexpr std::array<float, 3> kCarSamples{-131, 0, 94};
+}
+
+bool City::vehicleCollisionPending(const StreetPosition& point) const {
+    const float fx = std::sin(point.yaw), fy = std::cos(point.yaw);
+    for (float sample : kCarSamples) {
+        const auto sector = sectorAt(point.x + sample * fx, point.y + sample * fy);
+        if (sector == kNoSector) continue;
+        const auto& detail = layers[kDetail].cells[sector];
+        if (detail.bytes && !detail.failed && !detail.loaded()) return true;
+    }
+    return false;
 }
 
 bool City::placeVehicle(StreetPosition& candidate, RoadVehicle type) const {
     const bool motorcycle = type == RoadVehicle::Motorcycle;
-    constexpr std::array<float, 3> carSamples{-131, 0, 94};
     constexpr std::array<float, 3> bikeSamples{-66, 0, 76};
     const float radius = motorcycle ? 47 : 106;
     const float fx = std::sin(candidate.yaw), fy = std::cos(candidate.yaw);
     if (!placeOnFoot(candidate)) return false;
-    for (float offset : motorcycle ? bikeSamples : carSamples) {
+    for (float offset : motorcycle ? bikeSamples : kCarSamples) {
         const float x = candidate.x + offset * fx, y = candidate.y + offset * fy;
         const unsigned sector = sectorAt(x, y);
         float ground;
@@ -571,6 +598,16 @@ bool City::clearSight(const StreetPosition& from, const StreetPosition& to) cons
     return true;
 }
 
+bool City::projectileBlocked(const StreetPosition& from, const StreetPosition& to) const {
+    const unsigned steps = std::max(1u, unsigned(std::ceil(std::sqrt(streetDistanceSquared(from, to)) / 30)));
+    for (unsigned i = 1; i <= steps; ++i) {
+        const float t = float(i) / steps;
+        if (touchesWall(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y),
+                        from.height + t * (to.height - from.height) - 63, 12)) return true;
+    }
+    return false;
+}
+
 void City::input(unsigned held, float step) {
     const int turn = bool(held & KEY_RIGHT) - bool(held & KEY_LEFT);
     if (turn) position.yaw = std::remainder(position.yaw + turn * .038f, 2 * kPi);
@@ -627,7 +664,7 @@ CityTriangles City::draw(const StreetCamera& camera, unsigned budget, bool aeria
             const auto& sector = layer.cells[id];
             const int x = eyeX - sector.x, y = eyeY - sector.y;
             for (const auto& tile : sector.tiles) {
-                const bool ocean = aerial && tile.material == kOceanMaterial;
+                const bool ocean = aerial && tile.material >= kFirstWaterMaterial;
                 if (!selectedLayer && !ocean) continue;
                 // From above, keep the original ocean continuous across the detail transition.
                 if (ocean && type == kDetail && layers[kLod].cells[id].loaded()) continue;

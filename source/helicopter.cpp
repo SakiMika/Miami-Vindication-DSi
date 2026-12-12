@@ -28,11 +28,35 @@ bool Helicopter::load() {
 }
 
 void Helicopter::reset() {
-    position = {-1600, 0, 0, -kPi / 2};
+    position = {};
     forward = vertical = 0;
     blades = 2200;
     placed = piloted = false;
     grounded = true;
+    visual = nullptr;
+    variantId = Roster::kNone;
+}
+
+bool Helicopter::assignSpawn(const City& city, const SpawnMap& spawns, Roster::Id id) {
+    if (piloted) return false;
+    if (id == Roster::kNone && placed &&
+        streetDistanceSquared(position, city.player()) < 6400 * 6400) return true;
+    const auto choice = spawns.nearest(city.player(), Roster::Kind::Helicopter, 420, 5700, false, id,
+        [&](const SpawnMap::Point&, StreetPosition& p, Roster::Id) {
+            const float authored = p.height;
+            p.height -= 75;
+            bool landed = false;
+            return fit(city, p, authored + 75, landed) && landed && std::abs(p.height - authored) <= 75;
+        });
+    if (!choice.point) {
+        if (id == Roster::kNone) reset();
+        return false;
+    }
+    position = choice.position;
+    grounded = placed = true;
+    forward = vertical = 0;
+    variantId = choice.asset;
+    return true;
 }
 
 bool Helicopter::fit(const City& city, StreetPosition& location, float ceiling, bool& onGround) const {
@@ -56,17 +80,6 @@ bool Helicopter::fit(const City& city, StreetPosition& location, float ceiling, 
            city.aircraftClear(location, 249, 367) && city.aircraftClear(tail, 242, 103);
 }
 
-bool Helicopter::settleOnPad(const City& city) {
-    if (placed) return true;
-    auto pad = position;
-    pad.height -= 25;
-    bool onGround;
-    if (!fit(city, pad, position.height + 45, onGround) || !onGround) return false;
-    position = pad;
-    placed = true;
-    return true;
-}
-
 bool Helicopter::aroundCabin(const StreetPosition& p, float width, float length) const {
     const float dx = p.x - position.x, dy = p.y - position.y;
     if (std::abs(p.height - position.height) > 85) return false;
@@ -76,7 +89,7 @@ bool Helicopter::aroundCabin(const StreetPosition& p, float width, float length)
 }
 
 bool Helicopter::inReach(const StreetPosition& person) const {
-    return !piloted && aroundCabin(person, 288, 368);
+    return placed && !piloted && aroundCabin(person, 288, 368);
 }
 
 bool Helicopter::blocksWalker(const StreetPosition& person) const {
@@ -84,7 +97,7 @@ bool Helicopter::blocksWalker(const StreetPosition& person) const {
 }
 
 bool Helicopter::board(City& city) {
-    if (city.swimming() || !inReach(city.player()) || !settleOnPad(city)) return false;
+    if (city.swimming() || !inReach(city.player())) return false;
     piloted = true;
     city.setPlayer(position);
     return true;
@@ -95,12 +108,17 @@ bool Helicopter::disembark(City& city) {
     for (auto person : {streetOffset(position, -168, 80), streetOffset(position, 168, 80),
                         streetOffset(position, 0, 309)}) {
         if (!city.placeOnFoot(person)) continue;
-        piloted = false;
-        forward = vertical = 0;
+        abandon();
         city.setPlayer(person);
         return true;
     }
     return false;
+}
+
+void Helicopter::abandon() {
+    if (!grounded) reset();
+    piloted = false;
+    forward = vertical = 0;
 }
 
 void Helicopter::fly(City& city, unsigned held) {
@@ -136,13 +154,15 @@ void Helicopter::fly(City& city, unsigned held) {
     city.setPlayer(position);
 }
 
-bool Helicopter::visible(const City& city, const StreetCamera& camera) {
-    return piloted || (streetVisible(camera, position, 650, 12300) && settleOnPad(city));
+bool Helicopter::visible(const City&, const StreetCamera& camera) {
+    distant = !piloted && streetDistanceSquared(position, {camera.x, camera.y}) > 3000 * 3000;
+    return visual && placed && (piloted || streetVisible(camera, position, 650, 12300));
 }
 
 StreetPosition Helicopter::rider() const {
-    auto p = streetOffset(position, seat[0], seat[1]);
-    p.height += seat[2];
+    const auto& chair = visual ? visual->riderOffset() : seat;
+    auto p = streetOffset(position, chair[0], chair[1]);
+    p.height += chair[2];
     return p;
 }
 
@@ -151,10 +171,14 @@ int Helicopter::altitudeMeters() const {
 }
 
 unsigned Helicopter::triangleCount() const {
-    return body.triangles + rotor.triangles + tailRotor.triangles;
+    return visual ? visual->faces(distant) : body.triangles + rotor.triangles + tailRotor.triangles;
 }
 
 void Helicopter::draw(int originX, int originY) const {
+    if (visual) {
+        visual->draw(position, originX, originY, 46, distant, 0, blades * (2 * kPi / DEGREES_IN_CIRCLE));
+        return;
+    }
     glPushMatrix();
     glTranslatef32(std::lround((position.x - originX) * kWorldFixed),
                    std::lround((position.height + 1) * kWorldFixed),

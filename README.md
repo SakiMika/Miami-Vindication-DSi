@@ -7,15 +7,41 @@
 3. Chọn ZIP data **Gangstar Miami Vindication v1.0.6 cho Android** của bạn, nhập `owner/repo` và GitHub token cấp riêng cho repository đó. Token cần **Contents: Read and write** và **Actions: Read and write**. Chọn **Build ROM đi lại tự do**. Trình chạy không lưu token vào đĩa. [Tạo token có quyền theo repository](https://github.com/settings/personal-access-tokens/new)
 4. Theo dõi lượt build ngay trên trang hoặc ở tab Actions. Khi thành công, mở artifact **Miami-Street-View-DSi** để tải `Miami-Street-View-DSi.nds` và mã SHA-256. GitHub giữ artifact trong một ngày.
 
-Chọn `Gangstar-Miami-Vindication-Data.zip` hoặc nén thư mục data `gameloft/games/Gangstar2/` của bạn thành ZIP. Không cần APK. Trình build đối chiếu SHA-256 của `miami.bdae`, `Missions.gmap` và `allscripts_pyarray.bin` với bộ data v1.0.6 đã dùng để kiểm thử. Tên ZIP có thể khác. Trình build dùng một draft release tạm để chuyển ZIP và xóa draft khi workflow kết thúc. Nếu workflow bị hủy trước bước dọn dẹp, draft có tên `Miami DSi input …` trong mục Releases.
+Chọn `Gangstar-Miami-Vindication-Data.zip` hoặc nén thư mục data `gameloft/games/Gangstar2/` của bạn thành ZIP. Không cần APK. Trình build đối chiếu SHA-256 của bản đồ, `Missions.gmap`, `allscripts_pyarray.bin`, `Common_text.pycst`, các bảng tiếng Anh và bảng người nói chương 1 với bộ data v1.0.6 đã dùng để kiểm thử. Tên ZIP có thể khác. Trình build dùng một draft release tạm để chuyển ZIP và xóa draft khi workflow kết thúc. Nếu workflow bị hủy trước bước dọn dẹp, draft có tên `Miami DSi input …` trong mục Releases.
 
 ## Phạm vi ROM
 
-Bản này hỗ trợ đi lại tự do trên bản đồ Miami. Cốt truyện, nhiệm vụ gốc và cutscene Android chưa chạy trên DSi. Các tệp kịch bản trong ZIP được dùng để xác nhận đúng bộ data.
+Bản này hỗ trợ đi lại tự do trên bản đồ Miami và xem danh sách nhiệm vụ gốc ở chế độ chỉ đọc.
+
+## Menu chính
+
+Khi mở ROM, chọn **New Game** để đọc lời thoại, chú thích bối cảnh và mục tiêu đoạn mở đầu, sau đó xem trước các mục tiêu nhiệm vụ đầu tiên. Bấm **A** để đọc tiếp, **B** để lùi một trang. Bấm **A** ở trang cuối để vào Free Roam từ điểm xuất phát.
+
+Các trang lấy nguyên văn tiếng Anh và tên người nói từ `ch1.english` và `ch1.character`. Trình build tạo `opening.idx` gồm khóa chuỗi theo thứ tự tham chiếu của đoạn mở đầu trong `allscripts_pyarray.bin`, rồi nối mục tiêu chung của `CH1_M01` và các mục tiêu của nhiệm vụ đó theo thứ tự tham chiếu đầu tiên. Màn hình này là trình đọc văn bản.
+
+Mục tiêu tới trạm xăng thuộc đoạn mở đầu `CH1_M00`. Tham chiếu ở offset `0x1258` dùng khóa `0x5011`. Lệnh checkpoint ở `0x1274` tham chiếu `Checkpoint_Albert_Garage_01` trong `sidemission.gmap` tại tọa độ gốc `(-26051, 78150, 349)`, thuộc **AREA 12-24** trên HUD.
+
+Mỗi trang thoại tự phát bản thu tiếng Anh gốc theo khóa của câu. **A** ngắt câu đang phát khi sang trang kế. **B** lùi trang và phát lại nếu trang đó có thoại. Chú thích và mục tiêu chỉ có chữ. Trình build chuyển chín tệp `cin_CH1_M00_TEXT_*.ogg` sang PCM 16-bit mono và đóng gói thành `opening-voices.bin`. ROM đọc từng câu từ NitroFS.
+
+Chọn **Missions** để xem danh sách nhiệm vụ và trình đọc lệnh ngay từ menu. Dùng D-pad lên/xuống để đổi lựa chọn và **A** hoặc **START** để xác nhận. Bấm **B** từ danh sách hoặc trang mở đầu đầu tiên để về menu chính.
+
+## Xem danh sách nhiệm vụ
+
+Trong lúc đi lại, chạm **MENU** trên màn hình dưới rồi chọn **MISSIONS**. D-pad lên/xuống chuyển dòng, **L/R** chuyển trang, **B** hoặc **BACK** về menu vừa mở danh sách. Danh sách hiển thị đủ 71 bản ghi theo thứ tự của `Missions.gmap`. Dòng đang chọn hiện mã tham chiếu, nhóm, khóa chuỗi và liên hệ từ bản ghi.
+
+Trình đọc mở `nitro:/mission-index/Missions.gmap` và tra tên tiếng Anh qua khóa gốc trong các bảng `ch1.english` đến `ch5.english`, `chr.english` và `chx.english`. Nếu thiếu bảng tên, dòng tương ứng hiện khóa chuỗi để đối chiếu. Cốt truyện, nhiệm vụ gốc và cutscene Android chưa chạy trên DSi.
+
+Chọn một nhiệm vụ rồi bấm **A** để xem lệnh đã đọc được từ bytecode, gồm tên mô tả, tham số, số opcode và offset gốc. D-pad lên/xuống chuyển lệnh, **L/R** nhảy tám lệnh và **A** về lệnh đầu tiên. **X** đổi giữa lệnh và mục tiêu. Nếu mục tiêu hiện **A SCRIPT REF**, bấm **A** để nhảy đến lệnh tham chiếu.
+
+Tên lệnh mô tả các trường đã đối chiếu được trong data v1.0.6. Bộ đọc bắt đầu tại các offset gốc đã lập chỉ mục và dừng đoạn hiện tại khi gặp opcode hoặc tham số chưa xác định. Màn hình hiển thị **UNDECODED OPCODE** hoặc **UNDECODED OPERANDS** tại vị trí đó. **Y** chuyển giữa lệnh và hex, còn **B** về danh sách. Trang hex đọc trực tiếp từ `nitro:/mission-index/allscripts_pyarray.bin`. Khi build, `Common_text.pycst` cung cấp khóa mục tiêu để đối chiếu với bản ghi và các tham chiếu trong bytecode. File `scripts.idx` chỉ lưu khóa và offset.
 
 ## Chơi trên DSi
 
 Mở `Miami-Street-View-DSi.nds` ở chế độ DSi. Nhặt vũ khí lần đầu để trang bị ngay. Chạm icon ở màn hình dưới để lần lượt đổi giữa tay không và các vũ khí đã có. Khi đi bộ, **Y** khóa hoặc hủy khóa mục tiêu, kể cả lúc dùng tay không. **A** đấm, bắn hoặc ném theo vũ khí đang cầm. Chạm **MENU** để tạm dừng, xem điều khiển và xem số tam giác.
+
+ROM tự mở NitroFS từ khe băng hoặc từ tệp `.nds` trên thiết bị khởi chạy. Nếu launcher không truyền được đường dẫn và ROM báo **NitroFS mount failed**, đặt ROM ở thư mục gốc của thẻ với tên `MIAMI.NDS`, rồi mở lại tệp đó từ launcher.
+
+Nếu mở trực tiếp trong melonDS và ảnh đĩa DLDI đã đầy, vào **Config → Emu settings → DLDI** và tắt **Enable DLDI** cho lượt thử. Giữ chế độ **DSi** và mở lại tệp `.nds` để đọc NitroFS qua khe băng ảo. Nếu cần dùng DLDI, chọn ảnh đĩa còn đủ chỗ cho ROM do melonDS chép vào. [Cách melonDS 1.1 chuẩn bị dữ liệu DLDI khi mở ROM](https://github.com/melonDS-emu/melonDS/blob/1.1/src/NDSCart.cpp#L1259-L1289)
 
 Bấm **SELECT** để mở danh mục. **L/R** đổi mẫu, **Y** đổi nhóm, D-pad xoay và **A/B** thu phóng. **X** đưa mẫu được chọn vào bản đồ nếu gần đó có điểm hoặc vùng spawn gốc dành cho mẫu. Với model vũ khí, hãy tới điểm nhặt trên bản đồ. Sau khi trở lại bản đồ, đến gần phương tiện rồi bấm **X** để điều khiển.
 
@@ -23,7 +49,7 @@ Danh mục có 30 mẫu ô tô và biến thể, 5 mẫu mô tô, 6 phương ti�
 
 Bản đồ đọc 44 vị trí hộp cứu thương, 16 vị trí vũ khí, 949 marker xe và 96 vùng spawn từ `nitro:/roster/spawns.bin`. Tọa độ vật phẩm và tọa độ mặt bằng, hướng của phương tiện lấy từ `collectibles.gmap` và `sidemission.gmap`. Xe đỗ, thuyền và trực thăng cần bề mặt phù hợp tại marker gốc. Số lượng phương tiện hoạt động quanh người chơi được giới hạn cho DSi. Xe đang lưu thông và NPC dùng danh sách mẫu của từng khu. Cá sấu xuất hiện trong sáu vùng đầm lầy gốc, dùng animation gốc để bơi, bò và cắn. Hai tuyến metro trong `nitro:/roster/rail.bin` dùng cùng hệ tọa độ với bản đồ. Model tải theo nhu cầu từ `nitro:/roster/models.bin`, với cache 16 mẫu và ngân sách tam giác chung cho cả cảnh.
 
-Đi bộ đến mũi tên checkpoint để kích hoạt. Minimap đánh dấu checkpoint bằng **C** và ghi số điểm đang dùng dưới bản đồ. Mất hết máu đưa nhân vật tới bệnh viện Downtown. NitroFS tải khu vực hồi sinh theo cùng bộ tải ô của thành phố.
+Mất hết máu đưa nhân vật tới bệnh viện Downtown. NitroFS tải khu vực hồi sinh theo cùng bộ tải ô của thành phố.
 
 Nhân vật bắt đầu với 100 máu và khẩu Beretta có 12 viên. HUD hiện số đạn trong băng và số đạn dự trữ của khẩu đang cầm, ví dụ `12/0`. Lựu đạn và Molotov hiện số món còn lại. Mỗi phát hoặc mỗi lần ném trừ một đơn vị, kể cả khi hụt. Chạm bộ đếm để nạp khi còn đạn dự trữ. Bấm **A** khi băng rỗng cũng bắt đầu nạp. Đổi vũ khí hoặc lên xe giữa chừng hủy thao tác nạp.
 
@@ -100,13 +126,11 @@ Taxi dùng thân xe, bánh và điểm đặt bánh từ `car_taxi_lo.bdae` cùn
 
 Hộp cứu thương dùng 12 tam giác từ `col_health_crate.bdae`. Mỗi vũ khí dùng chung model và texture gốc khi nằm trên bản đồ và khi được cầm. Tư thế ngắm, nạp đạn theo nhóm và động tác ném lấy từ `anim_ingame.bdae`. Hiệu ứng nổ dùng texture `fire.tga` gốc. Model vũ khí, vật phóng và hiệu ứng đều tính vào ngân sách 3D.
 
-Mỗi mũi tên checkpoint dùng mesh biểu tượng 38 tam giác từ `checkpoint_arrow.bdae` cùng texture gốc trong `prop_gun_col.tga`. Dữ liệu đã chuyển đổi nằm trong `nitro:/models/checkpoint.bin`. Có tối đa hai mũi tên được vẽ mỗi khung hình.
-
 Xe cảnh sát dùng thân xe, bánh và điểm đặt bánh từ `car_police_rich_lo.bdae`. Texture thân và bánh lấy từ hai atlas gốc `car_texture_d.tga` và `car_poor_texture_d.tga`. Xe dùng 305 tam giác ở gần và 158 tam giác ở xa. Cả hai mức đều tính vào ngân sách vẽ chung.
 
 ## Build cục bộ
 
-Cần devkitPro với nhóm công cụ `nds-dev`, GNU Make 4.3 trở lên, Node.js 22 và Python 3.11 trở lên. Chạy từ thư mục mã nguồn trong shell devkitPro.
+Cần devkitPro với nhóm công cụ `nds-dev`, GNU Make 4.3 trở lên, Node.js 22, Python 3.11 trở lên và FFmpeg. Chạy từ thư mục mã nguồn trong shell devkitPro. Nếu FFmpeg nằm ngoài PATH, truyền đường dẫn chương trình qua biến `FFMPEG` khi gọi `make`.
 
 ```sh
 python tools/unpack-data.py /duong-dan/Gangstar-Miami-Vindication-Data.zip data

@@ -2,40 +2,48 @@
 
 #include "weapons.hpp"
 
+class MissionIndex;
 class Pursuit;
 
 struct HudState {
+    enum class MissionPanel { List, Objectives, Commands, Bytecode };
+    enum class TitleChoice { NewGame, Missions };
     static constexpr unsigned kFullHealth = 100;
 #ifdef VITALS_VERIFY
     static constexpr unsigned kPistolRounds = 12;
 #endif
     Weapon weapon = Weapon::Fists;
     bool menu = false, inspection = false, twl = false;
+    bool titleMenu = false;
+    TitleChoice titleChoice = TitleChoice::NewGame;
     const StreetPosition* target = nullptr;
     const Pursuit* pursuit = nullptr;
     const StreetPosition* ammoPickup = nullptr;
     const StreetPosition* healthPickup = nullptr;
     const StreetPosition* hospital = nullptr;
-    const StreetPosition* checkpoint = nullptr;
-    const StreetPosition* nextCheckpoint = nullptr;
+    const MissionIndex* missionIndex = nullptr;
+    const MissionIndex* opening = nullptr;
+    unsigned openingPage = 0;
+    MissionPanel missionPanel = MissionPanel::List;
     const char* status = "";
     const char* prompt = "";
     const char* catalogName = "";
     const char* catalogAction = "";
     unsigned catalogIndex = 0, catalogCount = 0;
+    unsigned missionSelection = 0, missionObjective = 0, missionCommand = 0, missionOffset = 0;
     unsigned wanted = 0, submitted = 0;
     unsigned health = kFullHealth, ammo = 0, reserve = 0;
-    unsigned checkpointNumber = 1;
     bool reloading = false;
     int polygons = 0;
 };
 
 class TouchHud {
 public:
-    enum class Button { None, Menu, Weapon, Reload };
+    enum class Button { None, Menu, Weapon, Reload, MissionIndex, NewGame };
 
     bool load();
-    static Button buttonAt(unsigned x, unsigned y);
+    static Button buttonAt(unsigned x, unsigned y, bool menu);
+    static Button titleButtonAt(unsigned x, unsigned y);
     void draw(const City& city, const HudState& state);
 
 private:
@@ -57,6 +65,12 @@ private:
     void mapFrame();
     void playerArrow(int x, int y, float yaw);
     void minimap(const City& city, const HudState& state);
+    void drawTitle(const HudState& state);
+    void drawOpening(const HudState& state);
+    void drawMissionIndex(const HudState& state);
+    void drawMissionDetails(const HudState& state);
+    void drawMissionCommand(const HudState& state);
+    void present();
     const Sprite& sprite(Art id) const { return art[static_cast<unsigned>(id)]; }
 
     std::array<Sprite, static_cast<unsigned>(Art::Count)> art;

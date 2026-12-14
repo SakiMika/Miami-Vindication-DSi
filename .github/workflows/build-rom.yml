@@ -65,6 +65,16 @@ jobs:
           fi
           python3 tools/unpack-data.py "$RUNNER_TEMP/assets.zip" "$RUNNER_TEMP/miami-data"
 
+      - name: Convert opening voices
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          node tools/bake-opening-voice.cjs "$RUNNER_TEMP/miami-data" nitrofiles/mission-index/opening-voices.bin
+
       - name: Build and verify NitroFS
         shell: bash
         run: |
@@ -83,6 +93,7 @@ jobs:
               cp miami-dsi.nds dist/Miami-Street-View-DSi.nds
               ndstool -x dist/Miami-Street-View-DSi.nds -d /tmp/nitro-check
               test ! -e /tmp/nitro-check/missions
+              diff -r nitrofiles/mission-index /tmp/nitro-check/mission-index
               test -s /tmp/nitro-check/city/world.idx
               test -s /tmp/nitro-check/roster/models.bin
               cd dist

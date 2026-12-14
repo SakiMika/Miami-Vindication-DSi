@@ -1,5 +1,4 @@
 #include <nds.h>
-#include <filesystem.h>
 
 #include <algorithm>
 #include <cmath>
@@ -11,17 +10,19 @@
 #include "blast.hpp"
 #include "vehicle-fires.hpp"
 #include "boat.hpp"
-#include "checkpoints.hpp"
 #include "city.hpp"
 #include "helicopter.hpp"
 #include "hospital.hpp"
 #include "hud.hpp"
+#include "mission-index.hpp"
 #include "metro.hpp"
 #include "motorcycle.hpp"
+#include "opening-voice.hpp"
 #include "pickups.hpp"
 #include "pursuit.hpp"
 #include "roads.hpp"
 #include "roster.hpp"
+#include "rom-filesystem.hpp"
 #include "spawns.hpp"
 #include "traffic.hpp"
 
@@ -184,6 +185,114 @@ void initVideo() {
     glViewport(0, 0, 255, 191);
 }
 
+bool updateMissionPanel(HudState& state, MissionIndex& index, unsigned pressed, bool back) {
+    using Panel = HudState::MissionPanel;
+    if (back || (pressed & (KEY_B | KEY_SELECT))) {
+        if (state.missionPanel == Panel::List) state.missionIndex = nullptr;
+        else state.missionPanel = Panel::List;
+        return true;
+    }
+    const int rows = bool(pressed & KEY_DOWN) - bool(pressed & KEY_UP);
+    const int pages = bool(pressed & KEY_R) - bool(pressed & KEY_L);
+    const int perPage = MissionIndex::kRowsPerPage;
+    const auto move = [](unsigned& value, int step, int lo, int hi) {
+        const unsigned next = std::clamp(int(value) + step, lo, hi);
+        const bool changed = next != value;
+        value = next;
+        return changed;
+    };
+    if (state.missionPanel == Panel::List) {
+        if (!index.size()) return false;
+        if (!(pressed & KEY_A)) return move(state.missionSelection, rows + pages * perPage, 0, index.size() - 1);
+        index.loadScripts(MissionIndex::kDirectory);
+        state.missionPanel = Panel::Commands;
+        state.missionObjective = state.missionCommand = 0;
+        if (index.scriptState() == MissionIndex::State::Ready) {
+            index.loadCommands(MissionIndex::kDirectory, state.missionSelection);
+            state.missionOffset = index.script(state.missionSelection).offset;
+        }
+        return true;
+    }
+    if (index.scriptState() != MissionIndex::State::Ready) return false;
+    if (pressed & KEY_X) {
+        state.missionPanel = state.missionPanel == Panel::Objectives ? Panel::Commands : Panel::Objectives;
+        return true;
+    }
+    const auto& script = index.script(state.missionSelection);
+    if (state.missionPanel == Panel::Objectives) {
+        const auto& objective = index.objective(state.missionSelection, state.missionObjective);
+        if ((pressed & KEY_A) && objective.offset != MissionIndex::kNoReference) {
+            state.missionCommand = index.commandAt(objective.offset);
+            state.missionPanel = Panel::Commands;
+            return true;
+        }
+        return move(state.missionObjective, rows + pages, 0, script.count - 1);
+    }
+    if (state.missionPanel == Panel::Commands) {
+        if (pressed & KEY_Y) {
+            state.missionOffset = index.commandCount() ? index.command(state.missionCommand).offset : script.offset;
+            state.missionPanel = Panel::Bytecode;
+            return true;
+        }
+        if (!index.commandCount()) return false;
+        if (pressed & KEY_A) return move(state.missionCommand, -int(state.missionCommand), 0, index.commandCount() - 1);
+        return move(state.missionCommand, rows + pages * perPage, 0, index.commandCount() - 1);
+    }
+    if (pressed & KEY_Y) {
+        state.missionPanel = Panel::Commands;
+        return true;
+    }
+    if (pressed & KEY_A) {
+        state.missionOffset = script.offset;
+        return true;
+    }
+    const int byteStep = (rows + pages * perPage) * int(MissionIndex::kHexColumns);
+    return move(state.missionOffset, byteStep, 4, index.scriptSize() - 1);
+}
+
+bool updateTitleMenu(HudState& state, MissionIndex& index, unsigned pressed, const touchPosition& touch) {
+    using Choice = HudState::TitleChoice;
+    using Button = TouchHud::Button;
+    const bool tapped = pressed & KEY_TOUCH;
+    if (state.opening) {
+        if (pressed & KEY_B) {
+            if (state.openingPage) --state.openingPage;
+            else state.opening = nullptr;
+            return true;
+        }
+        if (!(pressed & KEY_A)) return false;
+        if (state.openingPage + 1 < index.openingCount()) {
+            ++state.openingPage;
+        } else {
+            state.opening = nullptr;
+            state.titleMenu = false;
+        }
+        return true;
+    }
+    if (state.missionIndex) {
+        const bool back = tapped && TouchHud::buttonAt(touch.px, touch.py, false) == Button::Menu;
+        return updateMissionPanel(state, index, pressed, back);
+    }
+
+    const auto before = state.titleChoice;
+    if (pressed & KEY_UP) state.titleChoice = Choice::NewGame;
+    if (pressed & KEY_DOWN) state.titleChoice = Choice::Missions;
+    const auto button = tapped ? TouchHud::titleButtonAt(touch.px, touch.py) : Button::None;
+    if (button == Button::NewGame) state.titleChoice = Choice::NewGame;
+    if (button == Button::MissionIndex) state.titleChoice = Choice::Missions;
+    if (button == Button::None && !(pressed & (KEY_A | KEY_START))) return before != state.titleChoice;
+
+    if (state.titleChoice == Choice::NewGame) {
+        index.loadOpening(MissionIndex::kDirectory);
+        state.opening = &index;
+        state.openingPage = 0;
+    } else {
+        index.load(MissionIndex::kDirectory);
+        state.missionIndex = &index;
+    }
+    return true;
+}
+
 void setViewMode(bool inspection) {
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -195,12 +304,6 @@ void setViewMode(bool inspection) {
         gluPerspective(57, 4.0f / 3.0f, .010f, 9.0f);
     }
     glMatrixMode(GL_MODELVIEW);
-}
-
-bool mountRom(int argc, char** argv) {
-    if (argc > 0 && argv && argv[0] && argv[0][0]) return nitroFSInit(nullptr);
-    auto* rom = nitroromGetSelf();
-    return rom && nitroFSMount(rom);
 }
 
 }  // namespace
@@ -233,13 +336,12 @@ int main(int argc, char** argv) {
     Alligator alligator;
     Metro metro;
     static Pickups pickups;
-    static Checkpoints checkpoints;
     static TouchHud hud;
-    const bool mounted = mountRom(argc, argv);
+    const bool mounted = mountRomFilesystem(argc > 0 && argv ? argv[0] : nullptr);
     const bool cityReady = mounted && city.loadTextures(Traffic::kTextureBytes +
                                                         Boat::kTextureBytes + Helicopter::kTextureBytes +
                                                         Motorcycle::kTextureBytes + VehicleModel::kPoliceTextureBytes +
-                                                        Pickups::kTextureBytes + Checkpoints::kTextureBytes +
+                                                        Pickups::kTextureBytes +
                                                         Roster::kTextureBytes + WeaponProjectile::kTextureBytes) &&
                            city.load();
     const bool roadsReady = cityReady && roads.load();
@@ -254,16 +356,13 @@ int main(int argc, char** argv) {
     const bool motorcycleReady = helicopterReady && motorcycle.load();
     const bool pursuitReady = motorcycleReady && pursuit.load(roads, roster, pickups);
     const bool pickupsReady = pursuitReady && pickups.load(spawns);
-    const bool checkpointsReady = pickupsReady && checkpoints.load();
-    const bool hudReady = checkpointsReady && hud.load();
+    const bool hudReady = pickupsReady && hud.load();
     if (trafficReady) traffic.reset(city);
-    if (checkpointsReady) checkpoints.reset(city.player());
 #ifdef CITY_VERIFY
     city_verify[1] = hudReady ? 3 : (!mounted ? 10 : !cityReady ? 11 : !roadsReady ? 21 : !rosterReady ? 23 :
                                        !hospitalReady ? 26 : !spawnReady ? 24 : !weaponsReady ? 25 : !avatarReady ? 12 :
                                        !trafficReady ? 13 : !boatReady ? 14 : !helicopterReady ? 15 :
-                                       !motorcycleReady ? 16 : !pursuitReady ? 17 : !pickupsReady ? 19 :
-                                       !checkpointsReady ? 20 : 18);
+                                       !motorcycleReady ? 16 : !pursuitReady ? 17 : !pickupsReady ? 19 : 18);
     city_verify[3] = city.sourceTriangles();
     city_verify[4] = city.textureCount();
     city_verify[10] = avatar.triangleCount();
@@ -286,8 +385,11 @@ int main(int argc, char** argv) {
                 !helicopterReady ? "Could not load the helicopter." :
                 !motorcycleReady ? "Could not load the motorcycle." :
                 !pursuitReady ? "Could not load police units." :
-                !pickupsReady ? "Could not load the medkit." :
-                !checkpointsReady ? "Could not load the checkpoint." : "Could not load HUD assets.");
+                !pickupsReady ? "Could not load the medkit." : "Could not load HUD assets.");
+        if (!mounted) {
+            iprintf("\x1b[7;1HOpen the .nds from its loader.");
+            iprintf("\x1b[9;1HSD fallback: /MIAMI.NDS");
+        }
         while (pmMainLoop()) swiWaitForVBlank();
         return 1;
     }
@@ -303,6 +405,8 @@ int main(int argc, char** argv) {
     Respawn respawn = Respawn::Idle;
     unsigned respawnDelay = 0;
     HudState display;
+    MissionIndex missionIndex;
+    OpeningVoice openingVoice;
     display.pursuit = &pursuit;
     display.hospital = &hospital.arrival();
     display.twl = twl;
@@ -398,11 +502,6 @@ int main(int argc, char** argv) {
     unsigned fleetRouteStep = 0, fleetStartCrossings = 0, initialAirDispatches = 0;
     StreetPosition previousAir;
 #endif
-    const auto updateCheckpointHud = [&] {
-        display.checkpoint = &checkpoints.current();
-        display.checkpointNumber = checkpoints.number();
-    };
-    updateCheckpointHud();
     const auto safeArrival = [&](const StreetPosition& destination, StreetPosition& safe) {
         constexpr float offsets[][2]{{0, 0}, {-190, 0}, {190, 0}, {0, 230}, {0, -230},
                                       {-200, 240}, {200, 240}, {-200, -240}, {200, -240}};
@@ -415,12 +514,46 @@ int main(int argc, char** argv) {
         }
         return false;
     };
+#if !defined(CITY_VERIFY) || defined(TITLE_VERIFY)
+    display.titleMenu = true;
+    const auto& start = city.player();
+    const unsigned avatarFaces = avatar.worldTriangleCount(true);
+    const auto titleScene = city.draw(city.chaseCamera(795, 395, -105, 135), kPolygonBudget - avatarFaces);
+    avatar.drawWorld(start.x - city.renderOriginX(), start.y - city.renderOriginY(), start.height, start.yaw,
+                     0, true, nullptr, WeaponPose::Handgun, false, 0, false, 0, false);
+    glFlush(0);
+    swiWaitForVBlank();
+#ifdef TITLE_VERIFY
+    city_verify[364] = titleScene.total() + avatarFaces;
+#else
+    (void)titleScene;
+#endif
+#endif
     hud.draw(city, display);
     while (pmMainLoop()) {
         scanKeys();
         unsigned held = keysHeld(), pressed = keysDown();
         touchPosition touch{};
         if (pressed & KEY_TOUCH) touchRead(&touch);
+        if (display.titleMenu) {
+            const bool wasOpening = display.opening != nullptr;
+            const bool changed = updateTitleMenu(display, missionIndex, pressed, touch);
+            if (changed && (wasOpening || display.opening)) {
+                if (!display.opening) openingVoice.close();
+                else if (display.openingPage < missionIndex.openingCount()) {
+                    const auto& line = missionIndex.openingLine(display.openingPage);
+                    if (line.kind == MissionIndex::OpeningLine::Kind::Dialogue) openingVoice.play(line.key);
+                    else openingVoice.stop();
+                }
+            }
+            if (display.titleMenu) {
+                swiWaitForVBlank();
+                if (changed) hud.draw(city, display);
+                continue;
+            }
+            // Confirming New Game belongs to the menu, so it must not fire a shot on the first frame.
+            held = pressed = 0;
+        }
 #ifdef CITY_VERIFY
 #if defined(HUD_VERIFY)
 #if defined(HELI_CRASH_VERIFY)
@@ -1061,35 +1194,6 @@ int main(int argc, char** argv) {
             pursuit.reset();
             initialWaits = traffic.junctionWaits;
         }
-#elif defined(CHECKPOINT_VERIFY)
-        static const float startYaw = city.player().yaw;
-        if (frame == 2) {
-            touch.px = 196;
-            touch.py = 126;
-            pressed |= KEY_TOUCH;
-        }
-        if (frame == 4 || frame == 12) pressed |= KEY_Y;
-        if (frame == 10) pressed |= KEY_A;
-        if (frame >= 14 && frame < 44) held |= KEY_UP | KEY_B;
-        if (frame == 45) {
-            city_verify[231] = city.testStart(1070, 145, 0, 0);
-            traffic.clearTarget();
-        }
-        if (frame >= 46 && frame < 62) held |= KEY_UP | KEY_B;
-        if (frame == 220) {
-            city.testStart(0, 0, 0, startYaw);
-            traffic.reset(city);
-            auto ready = city.player();
-            ready.yaw -= 6 * .038f;
-            ready = streetOffset(ready, 0, 207);
-            if (city.placeOnFoot(ready)) city.setPlayer(ready);
-        }
-        if (frame == 260) display.health = 25;
-        if (frame == 264) pressed |= KEY_X;
-        if (frame >= 268 && frame < 650) held |= KEY_UP;
-        if (frame >= 458 && frame < 471) held |= KEY_RIGHT;
-        if (frame >= 483 && frame < 496) held |= KEY_LEFT;
-        if (frame == 720) pressed |= KEY_START;
 #elif defined(SUPPLIES_VERIFY)
         static const float startYaw = city.player().yaw;
         if (frame == 4 || frame == 22 || frame == 122) pressed |= KEY_Y;
@@ -1292,7 +1396,7 @@ int main(int argc, char** argv) {
 #endif
 #endif
         bool hudChanged = false, tappedReload = false;
-        if ((pressed & KEY_SELECT) && display.health && respawn == Respawn::Idle) {
+        if (!display.missionIndex && (pressed & KEY_SELECT) && display.health && respawn == Respawn::Idle) {
             inspection = !inspection;
             display.menu = false;
             traffic.clearTarget();
@@ -1301,8 +1405,14 @@ int main(int argc, char** argv) {
             setViewMode(inspection);
             hudChanged = true;
         }
-        if (pressed & KEY_TOUCH) {
-            const auto button = hud.buttonAt(touch.px, touch.py);
+        const auto button = pressed & KEY_TOUCH ? hud.buttonAt(touch.px, touch.py, display.menu) : TouchHud::Button::None;
+        if (display.missionIndex) {
+            hudChanged = updateMissionPanel(display, missionIndex, pressed, button == TouchHud::Button::Menu);
+        } else if (display.menu && !inspection && ((pressed & KEY_X) || button == TouchHud::Button::MissionIndex)) {
+            missionIndex.load(MissionIndex::kDirectory);
+            display.missionIndex = &missionIndex;
+            hudChanged = true;
+        } else if (button != TouchHud::Button::None) {
             if (button == TouchHud::Button::Menu) {
                 display.menu = !display.menu;
                 hudChanged = true;
@@ -1379,7 +1489,6 @@ int main(int argc, char** argv) {
                 }
             }
             if (respawn != Respawn::Idle) {
-                updateCheckpointHud();
                 if (respawn == Respawn::Unavailable) display.prompt = "RESPAWN FAILED  START RESET";
                 else display.prompt = "RESPAWNING AT DOWNTOWN HOSPITAL";
                 std::snprintf(status, sizeof(status), "%s",
@@ -1400,7 +1509,6 @@ int main(int argc, char** argv) {
         unsigned helicopterFaces = 0;
         unsigned bikeFaces = 0;
         unsigned gatorFaces = 0, trainFaces = 0;
-        Checkpoints::DrawPlan checkpointDraw;
         Pickups::DrawPlan pickupDraw;
         unsigned collected = 0;
         Pursuit::DrawPlan police;
@@ -1475,7 +1583,6 @@ int main(int argc, char** argv) {
                 motorcycle.reset();
                 alligator.reset();
                 pickups.reset();
-                checkpoints.reset(city.player());
                 avatar.reset();
                 action = {};
                 recoil = fireWait = 0;
@@ -1689,13 +1796,6 @@ int main(int argc, char** argv) {
                     if (!pickups.collectedDrop()) std::snprintf(message, sizeof(message), "HEALTH +%u", heal);
                 }
                 messageUntil = frame + 95;
-                hudChanged = true;
-            }
-            const bool groundedOnFoot = onFoot && avatar.motion() != Motion::Jump && avatar.motion() != Motion::Climb;
-            const bool checkpointChanged = checkpoints.update(city, groundedOnFoot);
-            if (checkpointChanged) {
-                std::snprintf(message, sizeof(message), "CHECKPOINT %u ACTIVE", checkpoints.number());
-                messageUntil = frame + 120;
                 hudChanged = true;
             }
             traffic.update(city);
@@ -2003,11 +2103,10 @@ int main(int argc, char** argv) {
             const unsigned propRoomWithProjectile = wildlifeRoom - gatorFaces - trainFaces;
             const unsigned projectileFaces = projectile.prepare(roster, camera, propRoomWithProjectile);
             const unsigned propRoom = propRoomWithProjectile - projectileFaces;
-            checkpointDraw = checkpoints.plan(camera, std::min(76u, propRoom));
             pickupDraw = pickups.plan(roster, camera,
-                                      std::min(kPickupBudget - dropsDraw.triangles, propRoom - checkpointDraw.triangles),
+                                      std::min(kPickupBudget - dropsDraw.triangles, propRoom),
                                       false);
-            const unsigned effects = otherFaces + police.faces + hospitalDraw.faces + pickupDraw.triangles + checkpointDraw.triangles +
+            const unsigned effects = otherFaces + police.faces + hospitalDraw.faces + pickupDraw.triangles +
                                      gatorFaces + trainFaces + projectileFaces + dropsDraw.triangles + fireDraw.faces;
             const auto crowdBudget = [&] (unsigned reserve) {
                 return unsigned(std::max(0, int(kPolygonBudget) - int(charFaces + effects + reserve)));
@@ -2031,7 +2130,6 @@ int main(int argc, char** argv) {
             if (boatFaces) boat.draw(city.renderOriginX(), city.renderOriginY(), frame);
             if (helicopterFaces) helicopter.draw(city.renderOriginX(), city.renderOriginY());
             if (bikeFaces) motorcycle.draw(city.renderOriginX(), city.renderOriginY());
-            checkpoints.draw(checkpointDraw, city, frame);
             pickups.draw(pickupDraw, city, frame);
             pickups.draw(dropsDraw, city, frame);
             if (boatWake) {
@@ -2384,37 +2482,6 @@ int main(int argc, char** argv) {
             traffic.testPosition(1, &city_verify[274]);
             traffic.testPosition(2, &city_verify[277]);
         }
-#elif defined(CHECKPOINT_VERIFY)
-        static StreetPosition crash;
-        static unsigned savedWanted = 0, deathReads = 0;
-        if (!frame) city_verify[228] = checkpoints.number() == 1 && display.health == 100;
-        if (frame == 10) city_verify[229] = display.ammo == 11 && traffic.targetHits == 1;
-        if (frame == 44) city_verify[230] = display.reserve == 12;
-        if (frame == 45) city_verify[232] = checkpoints.number() == 1;
-        if (frame == 63) city_verify[233] = checkpoints.number() == 2;
-        if (frame == 220) city_verify[234] = checkpoints.number() == 2;
-        if (frame == 264) city_verify[235] = traffic.driving();
-        city_verify[236] = std::max(int(city_verify[236]), int(checkpointDraw.triangles));
-        if (!display.health && !city_verify[237]) {
-            city_verify[237] = frame;
-            crash = p;
-            savedWanted = pursuit.level();
-            deathReads = city.readCount(0) + city.readCount(1);
-            city_verify[238] = traffic.driving() && streetDistanceSquared(p, checkpoints.current()) > 6000 * 6000;
-        }
-        if (city_verify[237] && !city_verify[239] && display.health) {
-            city_verify[239] = frame;
-            city_verify[240] = display.health == 100 && checkpoints.number() == 2 && !traffic.driving() &&
-                               streetDistanceSquared(p, checkpoints.current()) < 330 * 330;
-            city_verify[241] = display.ammo == 11 && display.reserve == 12 && display.weapon == Weapon::Pistol;
-            const auto* ammo = pickups.nearest(Pickups::Ammo, {});
-            city_verify[242] = ammo && ammo->x != 240;
-            city_verify[243] = traffic.blocksRoadVehicle(crash, 0);
-            city_verify[244] = savedWanted && pursuit.level() == savedWanted;
-            city_verify[245] = city.readCount(0) + city.readCount(1) - deathReads;
-        }
-        if (frame == 720) city_verify[246] = checkpoints.number() == 1 && !display.reserve &&
-                                           display.ammo == 12 && streetDistanceSquared(p, checkpoints.current()) < 1;
 #elif defined(SUPPLIES_VERIFY)
         if (frame == 8) city_verify[208] = display.ammo == 11 && !display.reserve && recoil == 10;
         if (frame == 20) city_verify[209] = display.ammo == 11 && !display.reserve && action.motion == Motion::Idle;
@@ -2699,8 +2766,6 @@ int main(int argc, char** argv) {
             display.target = locked;
             display.ammoPickup = pickups.nearest(Pickups::Ammo, city.player());
             display.healthPickup = pickups.nearest(Pickups::Health, city.player());
-            updateCheckpointHud();
-            display.nextCheckpoint = checkpoints.otherNearby(city.player());
             display.reloading = isReload(action.motion);
             display.wanted = pursuit.level();
             const auto travel = travelMode(traffic, boat, helicopter, motorcycle);
@@ -2770,9 +2835,6 @@ int main(int argc, char** argv) {
 #elif defined(LANES_VERIFY)
         if (frame == 267 || frame == 920) {
             auto& pixels = hud_verify_pixels[frame == 267 ? 0 : 1];
-#elif defined(CHECKPOINT_VERIFY)
-        if (frame == 64 || (city_verify[239] && frame == unsigned(city_verify[239]))) {
-            auto& pixels = hud_verify_pixels[frame == 64 ? 0 : 1];
 #elif defined(SUPPLIES_VERIFY)
         if (frame == 89 || frame == 167) {
             auto& pixels = hud_verify_pixels[frame == 89 ? 0 : 1];

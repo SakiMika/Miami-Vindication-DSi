@@ -16,9 +16,8 @@ const helicopterBytes = 8192;
 const motorcycleBytes = 5120;
 const policeBytes = 5120;
 const medkitBytes = 1024;
-const checkpointBytes = 128;
 const budget = 256 * 1024 - avatarBytes - vehicleBytes - boatBytes - helicopterBytes - motorcycleBytes -
-  policeBytes - medkitBytes - checkpointBytes - 4096 - 512;
+  policeBytes - medkitBytes - 4096 - 512;
 
 function planWorldTextures(atlasPath, pages) {
   let bytes = 0;

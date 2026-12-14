@@ -1,5 +1,7 @@
 #include "traffic.hpp"
+#include "blast.hpp"
 #include "pursuit.hpp"
+#include "vehicle-fires.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,11 +12,17 @@ namespace {
 constexpr float kPi = 3.1415926536f;
 constexpr float square(float n) { return n * n; }
 constexpr float kTargetRange = 2000;
+constexpr float kAircraftRange = 3700;
+constexpr int kAircraftTarget = Traffic::kPeople + Pursuit::kOfficerSlots;
 constexpr float kJunctionEntry = 700, kJunctionExit = 460;
 constexpr u8 kHidden = 0, kLod = 1, kFull = 2;
 
 float bearing(const StreetPosition& from, const StreetPosition& to) {
     return std::atan2(to.x - from.x, to.y - from.y);
+}
+
+float aimDistance(const StreetPosition& from, const StreetPosition& to) {
+    return streetDistanceSquared(from, to) + square(from.height - to.height);
 }
 
 }  // namespace
@@ -57,24 +65,24 @@ bool Traffic::placeCar(const City& city, Roster::Id id) {
     unsigned available = kParked;
     const auto& player = city.player();
     for (unsigned i = 0; i < kParked; ++i) {
-        if (int(i) == retained) continue;
+        if (int(i) == retained || cars[i].car.burning()) continue;
         if (cars[i].state == InCar::Missing) { available = i; break; }
         if (available == kParked ||
             streetDistanceSquared(cars[i].car.position, player) > streetDistanceSquared(cars[available].car.position, player)) {
             available = i;
         }
     }
-    return available < kParked && parkAtSite(city, available, false, id);
+    return available < kParked && parkAtSite(city, available, id);
 }
 
-bool Traffic::parkAtSite(const City& city, unsigned index, bool roadblocks, Roster::Id requested) {
+bool Traffic::parkAtSite(const City& city, unsigned index, Roster::Id requested) {
     const auto fits = [&](const SpawnMap::Point& point, StreetPosition& p, Roster::Id) {
         for (unsigned i = 0; i < cars.size(); ++i) {
             if (i != index && cars[i].state != InCar::Missing && cars[i].home == point.source) return false;
         }
         return city.placeVehicle(p) && vehicleRoom(p, index, 130);
     };
-    const auto choice = spawns->nearest(city.player(), Roster::Kind::Car, 330, 4700, roadblocks, requested, fits);
+    const auto choice = spawns->nearest(city.player(), Roster::Kind::Car, 330, 4700, false, requested, fits);
     if (!choice.point) return false;
     auto& slot = cars[index];
     slot = {Vehicle{choice.position}, InCar::Parked};
@@ -168,7 +176,7 @@ void Traffic::reset(const City& city) {
     tick = noticeFrames = 0;
     auto start = city.player();
     start.yaw -= 6 * .038f;
-    for (unsigned i = 0; i < kParked; ++i) parkAtSite(city, i, false);
+    for (unsigned i = 0; i < kParked; ++i) parkAtSite(city, i);
     for (unsigned i = kParked; i < cars.size(); ++i) {
         spawnDriver(city, i, 17 + i * 13);
     }
@@ -214,7 +222,7 @@ int Traffic::closestCar(const StreetPosition& player) const {
     int found = -1;
     float closest = square(381);
     for (unsigned i = 0; i < cars.size(); ++i) {
-        if (cars[i].state == InCar::Missing || !cars[i].car.inReach(player)) continue;
+        if (cars[i].state == InCar::Missing || cars[i].car.disabled() || !cars[i].car.inReach(player)) continue;
         const float dist = streetDistanceSquared(cars[i].car.position, player);
         if (dist < closest) {
             found = i;
@@ -253,6 +261,7 @@ bool Traffic::sendDriverAway(const City& city, unsigned index) {
     driver->kind = slot.kind;
     driver->asset = slot.driver;
     driver->active = true;
+    driver->health = slot.driverHealth;
     driver->fleeing = 170;
     driver->remaining = 680;
     return true;
@@ -317,11 +326,12 @@ float Traffic::drive(City& city, unsigned held) {
         car.speed = 0;
         car.roll = oldRoll;
     }
+    car.damageFromImpact(impact);
     return impact;
 }
 
 const StreetPosition* Traffic::combatant(unsigned index) const {
-    if (index < people.size()) return people[index].active ? &people[index].position : nullptr;
+    if (index < people.size()) return people[index].active && people[index].health ? &people[index].position : nullptr;
     return pursuit->officer(index - people.size());
 }
 
@@ -333,6 +343,10 @@ bool Traffic::strike(unsigned index, const StreetPosition& from, unsigned police
 
 const StreetPosition* Traffic::target(const StreetPosition& player) const {
     if (locked < 0 || driving()) return nullptr;
+    if (locked == kAircraftTarget) {
+        const auto* hull = pursuit->airTarget();
+        return hull && aimDistance(player, *hull) <= square(kAircraftRange) ? hull : nullptr;
+    }
     const auto* point = combatant(locked);
     return point && streetDistanceSquared(*point, player) <= square(kTargetRange) ? point : nullptr;
 }
@@ -344,8 +358,17 @@ bool Traffic::toggleTarget(const City& city) {
     }
     if (driving()) return false;
     const auto& player = city.player();
+    if (const auto* hull = pursuit->airTarget(); hull && aimDistance(player, *hull) <= square(kAircraftRange) &&
+        std::abs(std::remainder(bearing(player, *hull) - player.yaw, 2 * kPi)) < .37f) {
+        auto eye = player;
+        eye.height += 115;
+        if (!city.projectileBlocked(eye, *hull)) {
+            locked = kAircraftTarget;
+            return true;
+        }
+    }
     float best = square(kTargetRange) + 1;
-    for (unsigned i = 0; i < people.size() + pursuit->level(); ++i) {
+    for (unsigned i = 0; i < people.size() + Pursuit::kOfficerSlots; ++i) {
         const auto* point = combatant(i);
         if (!point) continue;
         const float distance = streetDistanceSquared(*point, player);
@@ -368,13 +391,26 @@ void Traffic::react(Person& person, const StreetPosition& player) {
 bool Traffic::shoot(const City& city, const WeaponSpec& weapon) {
     const auto& player = city.player();
     const auto* lockedPoint = target(player);
+    if (lockedPoint && locked == kAircraftTarget) {
+        auto muzzle = player;
+        muzzle.height += 115;
+        if (aimDistance(muzzle, *lockedPoint) > square(weapon.range) ||
+            city.projectileBlocked(muzzle, *lockedPoint) || weapon.attack == Attack::None) return false;
+        const unsigned damage = weapon.pose == WeaponPose::HighRifle ? 4 : weapon.attack == Attack::Spread ? 2 : 1;
+        if (!pursuit->hitAircraft(damage)) return false;
+        notice = pursuit->airTarget() ? "Police heli hit" : "Police heli down";
+#ifdef CITY_VERIFY
+        ++targetHits;
+#endif
+        return true;
+    }
     const bool wide = weapon.attack == Attack::Spread || weapon.attack == Attack::Flame;
     const float yaw = lockedPoint ? bearing(player, *lockedPoint) : player.yaw;
     const float spread = weapon.attack == Attack::Flame ? .25f : wide ? .18f : .022f;
     int closest = -1;
     float near = square(weapon.range);
     bool hit = false;
-    for (unsigned i = 0; i < people.size() + pursuit->level(); ++i) {
+    for (unsigned i = 0; i < people.size() + Pursuit::kOfficerSlots; ++i) {
         const auto* candidate = combatant(i);
         if (!candidate) continue;
         const auto& point = *candidate;
@@ -398,11 +434,17 @@ bool Traffic::shoot(const City& city, const WeaponSpec& weapon) {
     return hit;
 }
 
-bool Traffic::blast(const City& city, const StreetPosition& center, float radius) {
+bool Traffic::blast(const City& city, const StreetPosition& center, float radius, Attack attack) {
     auto feet = center;
     feet.height -= 23;
     bool hit = false;
-    for (unsigned i = 0; i < people.size() + pursuit->level(); ++i) {
+    if (const auto* hull = pursuit->airTarget(); hull && aimDistance(center, *hull) <= square(radius) &&
+        !city.projectileBlocked(center, *hull)) {
+        const unsigned damage = attack == Attack::Rocket && aimDistance(center, *hull) < square(245) ?
+                                Pursuit::kAircraftHealth : attack == Attack::Rocket ? 6 : 3;
+        hit = pursuit->hitAircraft(damage);
+    }
+    for (unsigned i = 0; i < people.size() + Pursuit::kOfficerSlots; ++i) {
         const auto* point = combatant(i);
         if (!point || streetDistanceSquared(*point, center) > square(radius) || !city.clearSight(feet, *point)) continue;
         if (strike(i, center, 3)) hit = true;
@@ -414,11 +456,148 @@ bool Traffic::blast(const City& city, const StreetPosition& center, float radius
     return hit;
 }
 
+void Traffic::damageFromBlast(const City& city, const Blast& blast) {
+    // A driver who leaves a disabled car should receive the blast only once.
+    for (auto& person : people) {
+        if (!person.active || !person.health) continue;
+        auto torso = person.position;
+        torso.height += 108;
+        const unsigned damage = blast.damage(city, torso, blast.personPower);
+        if (!damage) continue;
+        person.health -= std::min(person.health, damage);
+        react(person, blast.center);
+        notice = "Explosion nearby";
+    }
+    for (auto& slot : cars) {
+        if (slot.state == InCar::Missing) continue;
+        slot.car.damageFromBlast(city, blast);
+        if (slot.state != InCar::Driver) continue;
+        auto torso = slot.car.position;
+        torso.height += 109;
+        slot.driverHealth -= std::min(slot.driverHealth, blast.damage(city, torso, blast.personPower));
+        if (!slot.driverHealth) {
+            slot.state = InCar::Parked;
+            slot.car.speed = slot.car.steering = 0;
+            slot.crossing = Roads::kNone;
+        }
+    }
+    if (!target(city.player())) clearTarget();
+}
+
+void Traffic::collectVehicles(VehicleFires& fires) {
+    for (auto& slot : cars) {
+        if (slot.state != InCar::Missing) fires.add(slot.car);
+    }
+}
+
+#ifdef VEHICLE_CHAIN_VERIFY
+bool Traffic::testStageChain(const City& city, const Blast& blast) {
+    cars = {};
+    for (unsigned direction = 0; direction < 24; ++direction) {
+        auto anchor = blast.center;
+        anchor.yaw = bearing(city.player(), blast.center) + direction * (2 * kPi / 24);
+        std::array<StreetPosition, 3> sites{
+            streetOffset(anchor, 0, 153), streetOffset(anchor, 0, 525), streetOffset(anchor, 0, 896)};
+        bool fits = true;
+        for (unsigned i = 0; i < sites.size(); ++i) {
+            auto& p = sites[i];
+            p.yaw = anchor.yaw + kPi / 2;
+            if (!city.placeVehicle(p) || pursuit->roadObstacle(p, 110)) {
+                fits = false;
+                break;
+            }
+            auto hull = p;
+            hull.height += 65;
+            const unsigned shock = i ? Blast::fromVehicle(sites[i - 1]).damage(city, hull, 205) :
+                                       blast.damage(city, hull, blast.vehiclePower);
+            if (shock < 101) {
+                fits = false;
+                break;
+            }
+        }
+        if (!fits) continue;
+        for (unsigned i = 0; i < sites.size(); ++i) {
+            cars[i] = {Vehicle{sites[i]}, InCar::Parked};
+            cars[i].asset = roster->pick(Roster::Kind::Car, i);
+        }
+        cars[1].car.damage(18);
+        for (const float side : {-1.0f, 1.0f}) {
+            auto p = streetOffset(anchor, side * 285, 360);
+            if (!city.placeOnFoot(p) || blocksOnFoot(p)) continue;
+            auto& person = people[0];
+            person = {};
+            person.position = p;
+            person.asset = roster->pick(Roster::Kind::Person, 0);
+            person.kind = roster->entry(person.asset).female;
+            person.wait = 150;
+            person.active = true;
+            break;
+        }
+        return true;
+    }
+    return false;
+}
+#endif
+
+#ifdef CRASH_DAMAGE_VERIFY
+void Traffic::testStageCrash(const City& city, const Blast& blast) {
+    const auto around = [&](float distance, bool car, unsigned index, StreetPosition& result) {
+        constexpr unsigned directions = 16;
+        auto origin = blast.center;
+        origin.height += 70;
+        for (unsigned attempt = 0; attempt < directions; ++attempt) {
+            auto anchor = blast.center;
+            anchor.yaw += (attempt + (car ? 2 : 0)) * (2 * kPi / directions);
+            auto p = streetOffset(anchor, 0, distance);
+            if (car ? !city.placeVehicle(p) || !vehicleRoom(p, index, 106) :
+                      !city.placeOnFoot(p) || blocksOnFoot(p)) continue;
+            if (streetDistanceSquared(p, city.player()) < square(car ? 240 : 65)) continue;
+            if (car && std::any_of(people.begin(), people.begin() + kParked, [&](const Person& person) {
+                return person.active && Vehicle{p}.overlaps(person.position, 15);
+            })) continue;
+            auto sample = p;
+            sample.height += car ? 65 : 108;
+            if (city.projectileBlocked(origin, sample)) continue;
+            result = p;
+            return true;
+        }
+        return false;
+    };
+    for (unsigned i = 0; i < kParked; ++i) cars[i] = {};
+    constexpr float carDistances[]{164, 640, 1195};
+    constexpr float personDistances[]{95, 620, 1145};
+    for (unsigned i = 0; i < std::size(personDistances); ++i) {
+        auto& person = people[i];
+        person = {};
+        const bool placed = around(personDistances[i], false, cars.size(), person.position) ||
+                            (i == 0 && (around(195, false, cars.size(), person.position) ||
+                                        around(300, false, cars.size(), person.position)));
+        if (!placed) continue;
+        person.asset = roster->pick(Roster::Kind::Person, i);
+        person.kind = roster->entry(person.asset).female;
+        person.active = true;
+    }
+    for (unsigned i = 0; i < kParked; ++i) {
+        StreetPosition p;
+        if (!around(carDistances[i], true, i, p)) continue;
+        cars[i] = {Vehicle{p}, InCar::Parked};
+        cars[i].asset = roster->pick(Roster::Kind::Car, i);
+    }
+}
+
+void Traffic::testCrashHealth(volatile s32* result) const {
+    for (unsigned i = 0; i < kParked; ++i) {
+        result[i] = people[i].active ? int(people[i].health) : -1;
+        result[kParked + i] = cars[i].state != InCar::Missing ? int(cars[i].car.health()) : -1;
+    }
+}
+#endif
+
 bool Traffic::punch(const City& city, float facing) {
     const auto& player = city.player();
     int nearest = -1;
     float score = square(153);
-    for (unsigned i = 0; i < people.size() + pursuit->level(); ++i) {
+    for (unsigned i = 0; i < people.size() + Pursuit::kOfficerSlots; ++i) {
         if (locked >= 0 && int(i) != locked) continue;
         const auto* point = combatant(i);
         if (!point || (i < people.size() && people[i].hurt) || std::abs(point->height - player.height) > 65) continue;
@@ -437,6 +616,10 @@ bool Traffic::punch(const City& city, float facing) {
 }
 
 void Traffic::advancePerson(const City& city, Person& person) {
+    if (!person.health) {
+        if (!person.hurt || !--person.hurt) person.active = false;
+        return;
+    }
     if (person.hurt) {
         if (--person.hurt == 0) {
             person.position.yaw += kPi;
@@ -500,6 +683,11 @@ bool Traffic::spawnDriver(const City& city, unsigned index, unsigned salt) {
 void Traffic::advanceCar(const City& city, unsigned index) {
     auto& slot = cars[index];
     auto& car = slot.car;
+    if (car.disabled()) {
+        slot.crossing = Roads::kNone;
+        if (sendDriverAway(city, index)) slot.state = InCar::Parked;
+        return;
+    }
     if (slot.next != Roads::kNone && roads->reached(slot.lane, slot.next, car.position)) {
 #ifdef CITY_VERIFY
         ++laneChanges;
@@ -527,7 +715,7 @@ void Traffic::advanceCar(const City& city, unsigned index) {
         return;
     }
     const float desired = slot.next == Roads::kNone && remaining < 150 ? 0 :
-                          std::clamp(15.0f - std::abs(angle) * 9, 4.0f, 15.0f);
+                          std::clamp(15.0f - std::abs(angle) * 9, 4.0f, 15.0f) * car.speedScale();
     const float speed = car.speed + std::clamp(desired - car.speed, -2.5f, 1.0f);
     const float turn = std::clamp(angle, -.105f, .105f);
     auto probe = car;
@@ -561,7 +749,7 @@ void Traffic::populate(const City& city) {
     auto point = streetOffset(start, 0, 1100 + salt % 1000);
     point.yaw = player.yaw + (salt % 3 == 0 ? kPi : (int(salt % 7) - 3) * .19f);
     if (slot < kParked) {
-        if (cars[slot].state == InCar::Missing) parkAtSite(city, slot, pursuit->level() >= 2);
+        if (cars[slot].state == InCar::Missing) parkAtSite(city, slot);
     } else if (slot < kCars) {
         if (cars[slot].state != InCar::Missing || !spawnDriver(city, slot, salt)) return;
 #ifdef CITY_VERIFY
@@ -601,7 +789,7 @@ void Traffic::update(const City& city) {
         auto& slot = cars[i];
         if (slot.state == InCar::Missing || slot.state == InCar::Player) continue;
         if (streetDistanceSquared(slot.car.position, city.player()) > square(5950)) {
-            if (int(i) != retained) {
+            if (int(i) != retained && !slot.car.burning()) {
                 slot.state = InCar::Missing;
                 slot.crossing = Roads::kNone;
             }
@@ -736,7 +924,7 @@ void Traffic::draw(const DrawPlan& plan, int originX, int originY) const {
             }
         }
         if (slot.visual) slot.visual->draw(slot.car.position, originX, originY, 49 + i, plan.cars[i] == kLod, 0,
-                                           slot.car.roll, slot.car.steering);
+                                           slot.car.roll, slot.car.steering, 0, slot.car.tint());
         else model.draw(slot.car, originX, originY, 49 + i, plan.cars[i] == kLod, plan.drivers[i]);
     }
     for (unsigned i = 0; i < people.size(); ++i) {

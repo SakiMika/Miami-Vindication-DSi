@@ -25,7 +25,8 @@ public:
     void reset();
     void update(Motion motion, float moved, float actionProgress = 0);
     void drawWorld(float x, float y, float height, float yaw, float lift, bool lod,
-                   const Roster::Model* weapon, WeaponPose pose, bool aiming, unsigned recoil, bool flash, float lean = 0);
+                   const Roster::Model* weapon, WeaponPose pose, bool aiming, unsigned recoil, bool flash, float lean,
+                   bool elevatedAim);
     unsigned drawInspection(unsigned part) const;
     unsigned triangleCount(bool lod = false) const { return lod ? body[1].count() + shadow.count() : triangles; }
     unsigned worldTriangleCount(bool lod = false) const;
@@ -77,6 +78,7 @@ private:
     Pose current{}, blendFrom{};
     struct Aim { Pose pose; Grip grip; };
     std::array<Aim, unsigned(WeaponPose::Count)> aims{};
+    std::array<Aim, unsigned(WeaponPose::Flame)> raisedAims{};
     m4x3 actionGrip{};
     Motion active = Motion::Idle;
     unsigned blendRemaining = 0;

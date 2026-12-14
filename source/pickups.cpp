@@ -142,7 +142,7 @@ void Pickups::draw(const DrawPlan& plan, const City& city, unsigned frame) const
     }
 }
 
-#ifdef LOOT_VERIFY
+#if defined(LOOT_VERIFY) || defined(SWAT_VERIFY) || defined(GUARDS_VERIFY)
 unsigned Pickups::testDropCount() const {
     return std::count_if(items.begin() + authoredCount, items.end(), [](const Item& item) { return item.lifetime; });
 }

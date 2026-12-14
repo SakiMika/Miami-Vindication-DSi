@@ -199,7 +199,7 @@ void TouchHud::minimap(const City& city, const HudState& state) {
     text(15, 42, "QUICK DELIVERY", kWhite);
     if (state.missionSeconds) {
         char clock[8];
-        std::snprintf(clock, sizeof(clock), "%uS", std::min(300u, state.missionSeconds));
+        std::snprintf(clock, sizeof(clock), "%uS", std::min(900u, state.missionSeconds));
         text(state.missionSeconds >= 100 ? 104 : 108, 42, clock, state.missionSeconds <= 10 ? kGold : kMint);
     }
     text(130, 42, "N", kMuted);
@@ -253,7 +253,9 @@ void TouchHud::minimap(const City& city, const HudState& state) {
             const auto* officer = state.pursuit->officer(i);
             dot(officer ? officer : state.pursuit->cruiser(i), false);
         }
-        labelAt(state.pursuit->aircraft(), "H", kPolice);
+        for (unsigned i = Pursuit::kAirTeamStart; i < Pursuit::kOfficerSlots; ++i) dot(state.pursuit->officer(i), false);
+        labelAt(state.pursuit->airTarget(), "H", kPolice);
+        for (unsigned i = 0; i < Roadblocks::kMax; ++i) labelAt(state.pursuit->roadblock(i), "X", kPolice);
     }
     dot(state.target, true);
     playerArrow(x, y, p.yaw);

@@ -75,7 +75,7 @@ function bakeGrip(hand) {
 }
 
 const header = Buffer.alloc(24 + 8 * clips.length);
-header.write('MVA9');
+header.write('MVAA');
 [rig.points.length, clips.length, cropSize, cropSize, atlasSize, atlasSize, origin, origin]
   .forEach((v, i) => header.writeUInt16LE(v, 4 + 2 * i));
 header.writeUInt16LE(Number(hasAlpha), 20);
@@ -134,8 +134,8 @@ reduced.flat().forEach(({source, rep}, i) => {
   lod.writeUInt16LE(rep, 4 + 4 * i);
 });
 console.log(`Character LOD: ${reduced.length} body triangles`);
-const aims = ['handgun9pts', 'rifle9pts', 'rifle_hi_9pts', 'flame_thrower', 'grenade_aim'].flatMap(name => {
-  const clip = animations.clips.get('wo__player__' + name + '_front');
+function bakeAim(name) {
+  const clip = animations.clips.get('wo__player__' + name);
   if (!clip) throw new Error('Missing aim pose ' + name);
   const pose = animations.pose(clip.start);
   const drift = pose.get('Bip01-node').translation.map((n, i) => i === 2 ? 0 : n);
@@ -145,5 +145,8 @@ const aims = ['handgun9pts', 'rifle9pts', 'rifle_hi_9pts', 'flame_thrower', 'gre
     [x, z, y].forEach((n, j) => data.writeInt16LE(Math.round(n * positionScale), i * 6 + j * 2));
   });
   return [data, bakeGrip(matrices[handNode])];
-});
-fs.writeFileSync(outputPath, Buffer.concat([header, palette, indices, ...baked, lod, ...aims, ...actionGrips]));
+}
+const guns = ['handgun9pts', 'rifle9pts', 'rifle_hi_9pts'];
+const aims = [...guns, 'flame_thrower', 'grenade_aim'].flatMap(name => bakeAim(name + '_front'));
+const raisedAims = guns.flatMap(name => bakeAim(name + '_up'));
+fs.writeFileSync(outputPath, Buffer.concat([header, palette, indices, ...baked, lod, ...aims, ...raisedAims, ...actionGrips]));

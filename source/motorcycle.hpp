@@ -5,6 +5,7 @@
 #include "spawns.hpp"
 
 class Traffic;
+class VehicleFires;
 
 class Motorcycle {
 public:
@@ -33,6 +34,10 @@ public:
     float bank() const { return lean; }
     int speedKmh() const { return bike.speedKmh(); }
     unsigned triangleCount() const { return visual ? visual->faces(distant) : body.triangles + 2 * wheel.triangles; }
+    unsigned health() const { return bike.health(); }
+    void damageFromBlast(const City& city, const Blast& blast) { if (placed) bike.damageFromBlast(city, blast); }
+    void collectVehicles(VehicleFires& fires);
+    bool burning() const { return placed && bike.burning(); }
 
 private:
     bool aroundBike(const StreetPosition& p, float width, float length) const;

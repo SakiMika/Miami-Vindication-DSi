@@ -9,6 +9,7 @@ public:
 
     struct DrawPlan {
         unsigned mask = 0, triangles = 0;
+        const StreetPosition* custom = nullptr;
     };
 
     bool load();
@@ -21,7 +22,7 @@ public:
     const StreetPosition& position(unsigned number) const { return points[number - 1].position; }
     unsigned number() const { return selected + 1; }
     const StreetPosition* otherNearby(const StreetPosition& from) const;
-    DrawPlan plan(const StreetCamera& camera, unsigned budget, unsigned objective) const;
+    DrawPlan plan(const StreetCamera& camera, unsigned budget, unsigned objective, const StreetPosition* marker) const;
     void draw(const DrawPlan& plan, const City& city, unsigned frame, unsigned objective) const;
 
 private:

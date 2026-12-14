@@ -1,4 +1,6 @@
 #include "pursuit.hpp"
+#include "blast.hpp"
+#include "vehicle-fires.hpp"
 #include "pickups.hpp"
 
 #include <algorithm>
@@ -14,12 +16,47 @@ constexpr unsigned kEscapeFrames = 720;
 constexpr unsigned kFootUnits = 3;
 constexpr unsigned kShotFaces = 2;
 constexpr unsigned kDownPose = 36, kDownPoses = 8, kDownFrames = 48;
-constexpr float kShotRange = 1160;
+constexpr unsigned kRifleAimPose = kDownPose + kDownPoses;
+constexpr unsigned kRappelPose = kRifleAimPose + 1, kRappelPoses = 8;
+constexpr unsigned kLandingPose = kRappelPose + kRappelPoses, kLandingPoses = 6;
+constexpr unsigned kLandingFrames = 24, kRopeFaces = 2;
+constexpr unsigned kAirDropCooldown = 900;
+constexpr unsigned kWreckFrames = 65, kAircraftRespawnDelay = 560;
+constexpr float kRopeGripHeight = 190;
+constexpr unsigned kSwatLevel = Roadblocks::kMinStars;
+constexpr float kGuardExitRange = 2350;
+constexpr std::array kPoliceWeapons{Weapon::Pistol, Weapon::Shotgun, Weapon::Uzi};
 constexpr u8 kLod = 1, kFull = 2;
 constexpr float square(float n) { return n * n; }
 
+struct Gunfire {
+    float range, tolerance;
+    unsigned windup, pause, burst;
+};
+
+Gunfire gunfire(Weapon weapon) {
+    switch (weapon) {
+        case Weapon::Shotgun: return {1060, 125, 32, 58, 1};
+        case Weapon::Uzi: return {1380, 89, 20, 42, 3};
+        default: return {1160, 91, 24, 42, 1};
+    }
+}
+
 float heading(const StreetPosition& from, const StreetPosition& to) {
     return std::atan2(to.x - from.x, to.y - from.y);
+}
+
+bool exitPosition(const City& city, const Traffic& traffic, const StreetPosition& car, StreetPosition& door,
+                  const StreetPosition* partner = nullptr) {
+    for (auto p : {streetOffset(car, -172, -25), streetOffset(car, 172, -25), streetOffset(car, 0, -285)}) {
+        if (streetDistanceSquared(p, city.player()) < square(80) ||
+            (partner && streetDistanceSquared(p, *partner) < square(130)) ||
+            !city.placeOnFoot(p) || traffic.blocksRoadVehicle(p, 30)) continue;
+        p.yaw = heading(p, city.player());
+        door = p;
+        return true;
+    }
+    return false;
 }
 
 bool flightFloor(const City& city, const StreetPosition& p, float& floor) {
@@ -34,12 +71,22 @@ bool flightFloor(const City& city, const StreetPosition& p, float& floor) {
     return true;
 }
 
+bool dropPoint(const City& city, const Traffic& traffic, StreetPosition& p) {
+    bool dry;
+    float floor;
+    if (!city.collisionReady(p) || !city.aircraftFloor(p, 15000, floor, dry) || !dry ||
+        std::abs(floor - p.height) > 70) return false;
+    p.height = floor;
+    return city.placeOnFoot(p) && !traffic.blocksRoadVehicle(p, 65);
+}
+
 }  // namespace
 
 bool Pursuit::load(Roads& network, Roster& roster, Pickups& pickups) {
     roads = &network;
     models = &roster;
     drops = &pickups;
+    weaponIds.fill(Roster::kNone);
     for (unsigned id = 0; id < roster.size(); ++id) {
         const auto& entry = roster.entry(id);
         if (entry.kind == Roster::Kind::Helicopter && !std::strcmp(entry.name, "heli_police")) {
@@ -47,17 +94,33 @@ bool Pursuit::load(Roads& network, Roster& roster, Pickups& pickups) {
         }
         if (entry.kind == Roster::Kind::Person && !std::strcmp(entry.name, "char_fat_cop")) officerIds[0] = id;
         if (entry.kind == Roster::Kind::Person && !std::strcmp(entry.name, "char_skinny_cop")) officerIds[1] = id;
-        if (entry.kind == Roster::Kind::Weapon && !std::strcmp(entry.name, "gun_beretta")) pistolId = id;
+        if (entry.kind == Roster::Kind::Person && !std::strcmp(entry.name, "char_swat")) swatId = id;
+        if (entry.kind == Roster::Kind::Car && !std::strcmp(entry.name, "car_suv_cop")) swatVehicleId = id;
+        if (entry.kind == Roster::Kind::Weapon) {
+            for (const auto weapon : kPoliceWeapons) {
+                if (!std::strcmp(entry.name, weaponSpec(weapon).model)) weaponIds[unsigned(weapon)] = id;
+            }
+        }
     }
-    return aircraftId != Roster::kNone && pistolId != Roster::kNone && officerIds[0] != Roster::kNone &&
-           officerIds[1] != Roster::kNone && model.load(VehicleModel::Skin::Police);
+    const bool armed = std::all_of(kPoliceWeapons.begin(), kPoliceWeapons.end(), [&](Weapon weapon) {
+        return weaponIds[unsigned(weapon)] != Roster::kNone;
+    });
+    return armed && aircraftId != Roster::kNone && swatId != Roster::kNone && swatVehicleId != Roster::kNone &&
+           officerIds[0] != Roster::kNone && officerIds[1] != Roster::kNone && blocks.load(network) &&
+           model.load(VehicleModel::Skin::Police);
 }
 
 void Pursuit::reset() {
     stars = unseen = ticks = 0;
+    swatDeployments = 0;
     trailNext = trailCount = 0;
     cruisers = {};
     air = {};
+    airTeam = {};
+    nextAirDrop = kResponseFrames;
+    aircraftRespawn = 0;
+    blocks.reset();
+    guards = {};
 }
 
 void Pursuit::report(const StreetPosition& player) {
@@ -71,26 +134,99 @@ const StreetPosition* Pursuit::cruiser(unsigned index) const {
     return cruisers[index].active ? &cruisers[index].car.position : nullptr;
 }
 
+const Pursuit::Officer* Pursuit::officerAt(unsigned index) const {
+    if (index < kMaxLevel) return cruisers[index].active ? &cruisers[index].officer : nullptr;
+    if (index >= kOfficerSlots) return nullptr;
+    if (index >= kAirTeamStart) return &airTeam[index - kAirTeamStart];
+    const unsigned slot = index - kMaxLevel;
+    const unsigned post = slot / Roadblocks::kCarsPer;
+    const auto& guard = guards[post];
+    return guard.dispatch && guard.dispatch == blocks.dispatch(post) ?
+        &guard.officers[slot % Roadblocks::kCarsPer] : nullptr;
+}
+
 const StreetPosition* Pursuit::officer(unsigned index) const {
-    const auto& unit = cruisers[index];
-    return unit.active && unit.officer.onFoot() && unit.officer.health ? &unit.officer.position : nullptr;
+    const auto* person = officerAt(index);
+    return person && person->onFoot() && person->health ? &person->position : nullptr;
+}
+
+bool Pursuit::hitAircraft(unsigned damage) {
+    if (!airTarget() || !damage) return false;
+    air.health -= std::min(air.health, damage);
+#ifdef HELI_CRASH_VERIFY
+    ++aircraftHits;
+#endif
+    if (air.health) return true;
+    if (air.mode == AirSupport::Mode::Approach || air.mode == AirSupport::Mode::Hover) finishDrop(true);
+    air.mode = AirSupport::Mode::Falling;
+    air.sight = false;
+    air.maneuver = 0;
+    air.descent = 3;
+    air.vx = std::clamp(air.vx + air.side * 12 * std::cos(air.position.yaw), -32.0f, 32.0f);
+    air.vy = std::clamp(air.vy - air.side * 12 * std::sin(air.position.yaw), -32.0f, 32.0f);
+#ifdef HELI_CRASH_VERIFY
+    ++aircraftDowns;
+#endif
+    return true;
+}
+
+void Pursuit::damageFromBlast(const City& city, const Blast& blast) {
+    const auto officerDamage = [&](StreetPosition p) {
+        p.height += 108;
+        return (3 * blast.damage(city, p, blast.personPower) + 99) / 100;
+    };
+    for (unsigned i = 0; i < kOfficerSlots; ++i) {
+        if (const auto* position = officer(i)) hitOfficer(i, officerDamage(*position));
+    }
+    const auto damageSeated = [&](Officer& officer, const Vehicle& car) {
+        if (officer.phase == Officer::Phase::Seated && officer.health) {
+            officer.health -= std::min(officer.health, officerDamage(car.position));
+        }
+    };
+    for (auto& unit : cruisers) {
+        if (!unit.active) continue;
+        unit.car.damageFromBlast(city, blast);
+        damageSeated(unit.officer, unit.car);
+        if (unit.car.disabled() || !unit.officer.health) {
+            unit.car.speed = unit.car.steering = 0;
+            unit.sight = false;
+        }
+    }
+    blocks.damageFromBlast(city, blast);
+    for (unsigned i = 0; i < guards.size(); ++i) {
+        if (!guards[i].dispatch) continue;
+        for (unsigned j = 0; j < guards[i].officers.size(); ++j) {
+            if (const auto* car = blocks.vehicle(i, j)) damageSeated(guards[i].officers[j], *car);
+        }
+    }
+}
+
+void Pursuit::collectVehicles(VehicleFires& fires) {
+    for (auto& unit : cruisers) {
+        if (unit.active) fires.add(unit.car);
+    }
+    blocks.collectVehicles(fires);
 }
 
 bool Pursuit::hitOfficer(unsigned index, unsigned damage) {
-    if (!officer(index)) return false;
-    auto& person = cruisers[index].officer;
+    if (!damage || !officer(index)) return false;
+    auto& person = *const_cast<Officer*>(officerAt(index));
     person.health -= std::min(person.health, damage);
     person.stunned = 30;
-    person.aim = person.flash = 0;
+    person.aim = person.burst = person.flash = 0;
     if (!person.health) {
-        person.phase = Cruiser::Officer::Phase::Down;
+        person.phase = Officer::Phase::Down;
         person.stunned = person.timer = 0;
         person.engaged = false;
         person.pose = kDownPose;
-        drops->dropWeapon(person.position, pistolId, person.rounds);
+        drops->dropWeapon(person.position, weaponIds[unsigned(person.weapon)], person.rounds);
 #ifdef CITY_VERIFY
         ++officerKills;
         lastDropRounds = person.rounds;
+#endif
+
+#ifdef SWAT_VERIFY
+        lastDropWeapon = person.weapon;
 #endif
         person.rounds = 0;
     }
@@ -100,7 +236,46 @@ bool Pursuit::hitOfficer(unsigned index, unsigned damage) {
     return true;
 }
 
+#ifdef AIRDROP_VERIFY
+const StreetPosition* Pursuit::testAirborne(unsigned index) const {
+    return airTeam[index].phase == Officer::Phase::Rappel ? &airTeam[index].position : nullptr;
+}
+#endif
+
+#ifdef GUARDS_VERIFY
+Weapon Pursuit::testGuardWeapon(unsigned index) const {
+    const auto* guard = officerAt(index);
+    return guard ? guard->weapon : Weapon::Fists;
+}
+
+unsigned Pursuit::testGuardRounds(unsigned index) const {
+    const auto* guard = officerAt(index);
+    return guard ? guard->rounds : 0;
+}
+#endif
+
+#ifdef SWAT_VERIFY
+Weapon Pursuit::testOfficerWeapon(unsigned index) const { return cruisers[index].officer.weapon; }
+unsigned Pursuit::testOfficerRounds(unsigned index) const { return cruisers[index].officer.rounds; }
+bool Pursuit::testDispatch(const City& city, const Traffic& traffic, unsigned index, Roads::Id lane, float along) {
+    auto p = roads->point(lane, along);
+    if (index >= stars || cruisers[index].active || !city.placeVehicle(p) ||
+        roadObstacle(p, 15) || traffic.roadObstacle(p, 15)) return false;
+    auto& unit = cruisers[index];
+    unit = {};
+    unit.active = true;
+    unit.car = Vehicle{p};
+    unit.lane = lane;
+    unit.swatTransport = stars >= kSwatLevel;
+    return true;
+}
+#endif
+
 bool Pursuit::closingIn() const {
+    for (const auto& officer : airTeam) if (officer.aiming()) return true;
+    for (const auto& guard : guards) {
+        for (const auto& officer : guard.officers) if (officer.aiming()) return true;
+    }
     return (air.active && air.sight) || std::any_of(cruisers.begin(), cruisers.end(), [](const Cruiser& unit) {
         return unit.active && (unit.officer.onFoot() ? unit.officer.aiming() : unit.sight);
     });
@@ -110,7 +285,7 @@ const Vehicle* Pursuit::roadObstacle(const StreetPosition& point, float padding,
     for (const auto& unit : cruisers) {
         if (unit.active && &unit.car != ignore && unit.car.overlaps(point, padding)) return &unit.car;
     }
-    return nullptr;
+    return blocks.obstacle(point, padding, ignore);
 }
 
 const Vehicle* Pursuit::Cruiser::obstacle(const Pursuit& fleet, const Traffic& traffic, const StreetPosition& point,
@@ -157,6 +332,7 @@ bool Pursuit::Cruiser::spawn(Pursuit& fleet, const City& city, const Traffic& tr
         if (!city.placeVehicle(ahead) || obstacle(fleet, traffic, ahead, 165)) continue;
         car = Vehicle{point};
         officer = {};
+        swatTransport = fleet.stars >= kSwatLevel;
         lane = match.lane;
         nextLane = Roads::kNone;
         route.count = routeStep = lastPlan = ticks = 0;
@@ -323,6 +499,7 @@ bool Pursuit::Cruiser::followRoad(Pursuit& fleet, const City& city, const Traffi
 
 bool Pursuit::Cruiser::move(const Pursuit& fleet, const City& city, const Traffic& traffic, float speed, float turn) {
     auto next = car;
+    speed *= car.speedScale();
     const float yaw = car.position.yaw + turn;
     if (!next.advance(city, speed, yaw)) {
         auto heading = car.position;
@@ -436,60 +613,82 @@ bool Pursuit::Cruiser::disembark(Pursuit& fleet, const City& city, const Traffic
     const auto& p = car.position;
     const float distance = streetDistanceSquared(p, city.player());
     const bool nearPlayer = distance <= square(1350) && (sight || blocked >= 22 || distance <= square(780));
-    const bool approachOnFoot = ticks >= 115 && distance <= square(3000);
+    const bool approachOnFoot = (ticks >= 115 || car.disabled()) && distance <= square(3000);
     if ((!nearPlayer && !approachOnFoot) ||
         std::abs(p.height - city.player().height) > 160) return false;
-    for (auto door : {streetOffset(p, -172, -25), streetOffset(p, 172, -25),
-                      streetOffset(p, 0, -285)}) {
-        if (streetDistanceSquared(door, city.player()) < square(80) ||
-            !city.placeOnFoot(door) || traffic.blocksRoadVehicle(door, 30)) continue;
-        if (std::abs(car.speed) > 8) {
-            car.speed *= .42f;
-            return false;
-        }
-        door.yaw = heading(door, city.player());
-        officer.position = officer.door = door;
-        officer.phase = Officer::Phase::Exit;
-        officer.timer = 24;
-        officer.pose = 30;
-        car.speed = car.steering = 0;
-#ifdef CITY_VERIFY
-        ++fleet.exits;
-#endif
-        return true;
+    StreetPosition door;
+    if (!exitPosition(city, traffic, p, door)) return false;
+    if (std::abs(car.speed) > 8) {
+        car.speed *= .42f;
+        return false;
     }
-    return false;
+    Weapon issued = Weapon::Pistol;
+    if (officer.weapon == Weapon::Fists && swatTransport) {
+        issued = fleet.swatDeployments++ % 2 ? Weapon::Uzi : Weapon::Shotgun;
+    }
+    officer.beginExit(door, issued);
+    car.speed = car.steering = 0;
+#ifdef CITY_VERIFY
+    ++fleet.exits;
+#endif
+    return true;
 }
 
-unsigned Pursuit::Cruiser::updateOfficer(Pursuit& fleet, const City& city, const Traffic& traffic,
-                                           const StreetPosition* exposed, unsigned variation) {
-    using Phase = Officer::Phase;
-    auto& p = officer.position;
-    if (officer.flash) --officer.flash;
-    if (officer.stunned) {
-        officer.pose = 16 + (30 - officer.stunned) / 5;
-        --officer.stunned;
+void Pursuit::Officer::beginExit(const StreetPosition& at, Weapon issued) {
+    if (weapon == Weapon::Fists) equip(issued);
+    position = door = at;
+    phase = Phase::Exit;
+    timer = 24;
+    pose = 30;
+}
+
+void Pursuit::Officer::equip(Weapon issued) {
+    weapon = issued;
+    rounds = 2 * weaponSpec(issued).capacity;
+}
+
+unsigned Pursuit::Officer::update(Pursuit& fleet, const City& city, const Traffic& traffic,
+                                  const StreetPosition* exposed, unsigned variation, unsigned ticks, Duty duty) {
+    auto& p = position;
+    if (flash) --flash;
+    if (stunned) {
+        pose = 16 + (30 - stunned) / 5;
+        --stunned;
         return 0;
     }
     const float distance = streetDistanceSquared(p, city.player());
-    if (officer.phase == Phase::Down) {
-        officer.pose = kDownPose + officer.timer * (kDownPoses - 1) / kDownFrames;
-        if (officer.timer < kDownFrames) ++officer.timer;
-        if (distance > square(2700)) active = false;
+    if (phase == Phase::Down) {
+        pose = kDownPose + timer * (kDownPoses - 1) / kDownFrames;
+        if (timer < kDownFrames) ++timer;
+        if (distance > square(2700)) phase = Phase::Retired;
         return 0;
     }
-    if (officer.phase == Phase::Exit) {
-        officer.pose = 30 + (24 - officer.timer) / 4;
-        if (!--officer.timer) {
-            officer.phase = Phase::Fight;
-            officer.timer = 10 + 5 * variation;
+    if (phase == Phase::Exit) {
+        pose = 30 + (24 - timer) / 4;
+        if (!--timer) {
+            phase = Phase::Fight;
+            timer = 10 + 5 * variation;
         }
         return 0;
     }
-    if (!exposed || distance > square(3650) || std::abs(exposed->height - p.height) > 390) {
-        if (officer.phase != Phase::Return) {
-            officer.phase = Phase::Return;
-            officer.timer = 205;
+    if (phase == Phase::Land) {
+        pose = kLandingPose + (kLandingFrames - timer) / (kLandingFrames / kLandingPoses);
+        if (!--timer) {
+            phase = Phase::Fight;
+            timer = 14;
+        }
+        return 0;
+    }
+    const bool absent = !exposed || distance > square(3650) || std::abs(exposed->height - p.height) > 390;
+    if (duty == Duty::Airborne && distance > square(4650)) {
+        phase = Phase::Retired;
+        engaged = false;
+        return 0;
+    }
+    if (duty == Duty::Patrol && absent) {
+        if (phase != Phase::Return) {
+            phase = Phase::Return;
+            timer = 205;
         }
     }
     const auto stepToward = [&](const StreetPosition& destination) {
@@ -500,73 +699,240 @@ unsigned Pursuit::Cruiser::updateOfficer(Pursuit& fleet, const City& city, const
             next = streetOffset(next, 0, 5.2f);
             if (!city.placeOnFoot(next) || traffic.blocksRoadVehicle(next, 25)) continue;
             p = next;
-            officer.pose = (ticks / 3) % 16;
+            pose = (ticks / 3) % 16;
             return;
         }
-        officer.pose = 28;
+        pose = 28;
     };
-    if (officer.phase == Phase::Return) {
-        officer.engaged = false;
-        officer.aim = 0;
-        if (streetDistanceSquared(p, officer.door) < square(90)) {
-            officer.phase = Phase::Seated;
-            officer.flash = officer.stunned = officer.timer = 0;
-        } else if (!--officer.timer) {
-            active = false;
+    if (phase == Phase::Return) {
+        engaged = false;
+        aim = burst = 0;
+        if (streetDistanceSquared(p, door) < square(90)) {
+            phase = Phase::Seated;
+            flash = stunned = timer = 0;
+        } else if (!--timer) {
+            phase = Phase::Retired;
         } else {
-            stepToward(officer.door);
+            stepToward(door);
         }
         return 0;
     }
 
-    if (!officer.rounds) {
-        officer.engaged = false;
-        officer.aim = 0;
-        officer.pose = 28;
+    if (!rounds || absent) {
+        engaged = false;
+        aim = burst = 0;
+        pose = 28;
         return 0;
     }
+    const auto fire = gunfire(weapon);
     auto eye = p;
     eye.height += 139;
-    if (distance >= square(kShotRange) || !city.collisionReady(p)) {
-        officer.engaged = false;
+    if (distance >= square(fire.range) || !city.collisionReady(p)) {
+        engaged = false;
     } else if ((ticks + variation) % 4 == 0) {
-        officer.engaged = !city.projectileBlocked(eye, *exposed);
+        engaged = !city.projectileBlocked(eye, *exposed);
     }
-    if (!officer.engaged) {
-        officer.aim = 0;
-        if (distance > square(135)) stepToward(city.player());
-        else officer.pose = 28;
+    if (!engaged) {
+        aim = burst = 0;
+        if (duty != Duty::Guard && distance > square(135)) stepToward(city.player());
+        else pose = 28;
         return 0;
     }
     p.yaw = heading(p, *exposed);
-    officer.pose = 29;
-    if (officer.timer) {
-        --officer.timer;
+    pose = weapon == Weapon::Shotgun ? kRifleAimPose : 29;
+    if (timer) {
+        --timer;
         return 0;
     }
-    if (++officer.aim == 17) officer.aimPoint = *exposed;
-    if (officer.aim < 24) return 0;
-    officer.aim = 0;
-    --officer.rounds;
-    officer.timer = 42 - 3 * fleet.stars + 6 * variation;
-    officer.flash = 4;
+    if (!burst) {
+        if (++aim == fire.windup - 7) aimPoint = *exposed;
+        if (aim < fire.windup) return 0;
+        aim = 0;
+        burst = std::min(rounds, fire.burst);
+    }
+    --burst;
+    --rounds;
+    timer = burst ? 4 : fire.pause - 3 * fleet.stars + 6 * variation;
+    flash = 4;
 #ifdef CITY_VERIFY
     ++fleet.shots;
 #endif
-    if (streetDistanceSquared(officer.aimPoint, *exposed) > square(91) ||
-        std::abs(officer.aimPoint.height - exposed->height) > 60 ||
-        city.projectileBlocked(eye, officer.aimPoint) || city.projectileBlocked(eye, *exposed)) return 0;
+#ifdef SWAT_VERIFY
+    ++fleet.shotsByWeapon[unsigned(weapon)];
+#endif
+    if (streetDistanceSquared(aimPoint, *exposed) > square(fire.tolerance) ||
+        std::abs(aimPoint.height - exposed->height) > 60 ||
+        city.projectileBlocked(eye, aimPoint) || city.projectileBlocked(eye, *exposed)) return 0;
 #ifdef CITY_VERIFY
     ++fleet.hits;
 #endif
-    return 8 + 2 * fleet.stars;
+    if (weapon == Weapon::Shotgun) return distance < square(620) ? 24 : 14;
+    return weapon == Weapon::Uzi ? 6 : 8 + 2 * fleet.stars;
 }
 
-void Pursuit::updateAircraft(const City& city, const StreetCamera& camera) {
+void Pursuit::findDrop(const City& city, const Traffic& traffic) {
+    for (const auto& officer : airTeam) {
+        if (officer.onFoot() && officer.health) return;
+    }
     const auto& player = city.player();
-    if (air.active && streetDistanceSquared(air.position, player) > square(14500)) air = {};
+    for (const float distance : {1020, 1430, 1780}) {
+        for (const float side : {0.0f, air.side * 420.0f, -air.side * 420.0f}) {
+            const auto aim = streetOffset(player, side, distance);
+            const auto match = roads->nearest(aim, 850, true);
+            if (match.lane == Roads::kNone) continue;
+            auto center = roads->point(match.lane, match.along, -roads->lane(match.lane).width);
+            if (streetDistanceSquared(center, player) < square(730) ||
+                streetDistanceSquared(center, player) > square(2220) ||
+                std::abs(center.height - player.height) > 170 || !dropPoint(city, traffic, center)) continue;
+            if (!city.clearSight(player, center)) continue;
+            auto left = streetOffset(center, -94, 0);
+            auto right = streetOffset(center, 94, 0);
+            float clearFloor;
+            if (!dropPoint(city, traffic, left) || !dropPoint(city, traffic, right) ||
+                !flightFloor(city, center, clearFloor) || clearFloor > center.height + 260) continue;
+            airTeam = {};
+            air.mode = AirSupport::Mode::Approach;
+            air.landing = center;
+            air.dropPoints = {left, right};
+            air.member = air.maneuver = 0;
+#ifdef AIRDROP_VERIFY
+            ++dropApproaches;
+#endif
+            return;
+        }
+    }
+}
+
+void Pursuit::finishDrop(bool aborted) {
+    for (auto& officer : airTeam) {
+        if (officer.phase == Officer::Phase::Rappel) officer.phase = Officer::Phase::Retired;
+    }
+    nextAirDrop = ticks + (aborted ? 210 : kAirDropCooldown);
+    air.mode = AirSupport::Mode::Follow;
+#ifdef AIRDROP_VERIFY
+    if (aborted) ++dropAborts;
+#endif
+}
+
+void Pursuit::lowerTeam(const City& city, const Traffic& traffic) {
+    if (++air.maneuver > 220 || streetDistanceSquared(air.landing, city.player()) > square(4050)) {
+        finishDrop(true);
+        return;
+    }
+    auto& officer = airTeam[air.member];
+    auto ground = air.dropPoints[air.member];
+    if (officer.phase == Officer::Phase::Seated) {
+        if (!dropPoint(city, traffic, ground) || air.position.height > ground.height + 1000) return;
+        officer.equip(air.member == 0 ? Weapon::Uzi : Weapon::Shotgun);
+        officer.position = ground;
+        officer.position.height = air.position.height - kRopeGripHeight;
+        officer.position.yaw = heading(ground, city.player());
+        officer.pose = kRappelPose;
+        officer.phase = Officer::Phase::Rappel;
+#ifdef AIRDROP_VERIFY
+        ++descents;
+#endif
+    }
+    officer.pose = kRappelPose + (++officer.timer / 5) % kRappelPoses;
+    const float height = std::max(ground.height, officer.position.height - 7.5f);
+    if (!city.collisionReady(ground) || !city.aircraftClear(ground, height - ground.height + 95, 33)) {
+        finishDrop(true);
+        return;
+    }
+    if (height == ground.height) {
+        if (!dropPoint(city, traffic, ground)) return;
+        officer.position = ground;
+        officer.position.yaw = heading(ground, city.player());
+        officer.phase = Officer::Phase::Land;
+        officer.timer = kLandingFrames;
+        officer.pose = kLandingPose;
+#ifdef AIRDROP_VERIFY
+        ++landings;
+#endif
+        if (++air.member == kAirTeamSize) finishDrop(false);
+    } else {
+        officer.position.height = height;
+    }
+}
+
+unsigned Pursuit::updateAirTeam(const City& city, const Traffic& traffic, const StreetPosition* exposed, bool& tracking) {
+    unsigned damage = 0;
+    for (unsigned i = 0; i < airTeam.size(); ++i) {
+        auto& officer = airTeam[i];
+        if (!officer.onFoot()) continue;
+#ifdef AIRDROP_VERIFY
+        const auto before = officer.position;
+        const auto rounds = officer.rounds;
+#endif
+        const unsigned hit = officer.update(*this, city, traffic, exposed, i, ticks, Officer::Duty::Airborne);
+#ifdef AIRDROP_VERIFY
+        if (streetDistanceSquared(before, officer.position) > 1) ++airTeamChase;
+        airTeamShots += rounds - officer.rounds;
+        if (hit) ++airTeamHits;
+#endif
+        if (officer.aiming()) tracking = true;
+        damage += hit;
+    }
+    return damage;
+}
+
+void Pursuit::updateAircraftCrash(const City& city) {
+    using Mode = AirSupport::Mode;
+    ++air.maneuver;
+    if (air.mode == Mode::Wreck) {
+        if (air.maneuver >= kWreckFrames) {
+            air = {};
+            aircraftRespawn = ticks + kAircraftRespawnDelay;
+        }
+        return;
+    }
+    if (air.maneuver > 155) {
+        air = {};
+        aircraftRespawn = ticks + kAircraftRespawnDelay;
+        return;
+    }
+    const auto& current = air.position;
+    auto next = current;
+    next.x += air.vx;
+    next.y += air.vy;
+    float surface;
+    bool dry;
+    if (!city.aircraftFloor(next, 15000, surface, dry) || surface > current.height + 50 ||
+        !city.aircraftClear(next, 94, 120)) {
+        next = current;
+        air.vx *= .53f;
+        air.vy *= .53f;
+        if (!city.aircraftFloor(next, 15000, surface, dry)) return;
+    }
+    air.descent = std::min(42.0f, air.descent + 2.5f);
+    next.height -= air.descent;
+    next.yaw += .11f * air.side;
+    air.bank = air.side * std::min(.91f, float(air.maneuver) * .037f);
+    air.rotor = std::fmod(air.rotor + .26f, kCircle);
+    if (next.height <= surface + 28) {
+        next.height = surface + 21;
+        air.mode = Mode::Wreck;
+        air.maneuver = 0;
+#ifdef HELI_CRASH_VERIFY
+        ++aircraftImpacts;
+#endif
+    }
+    air.position = next;
+}
+
+void Pursuit::updateAircraft(const City& city, const Traffic& traffic, const StreetCamera& camera, bool mayDeploy) {
+    using Mode = AirSupport::Mode;
+    if (air.active && !air.health) {
+        updateAircraftCrash(city);
+        return;
+    }
+    const auto& player = city.player();
+    if (air.active && streetDistanceSquared(air.position, player) > square(14500)) {
+        if (air.mode != Mode::Follow) finishDrop(true);
+        air = {};
+    }
     if (!air.active) {
-        if (unseen >= kEscapeFrames / 2 || ticks % 18 != 0) return;
+        if (ticks < aircraftRespawn || unseen >= kEscapeFrames / 2 || ticks % 18 != 0) return;
         const int side = ticks / 18 % 2 ? 1 : -1;
         auto approach = player;
         approach.yaw = camera.yaw;
@@ -578,6 +944,8 @@ void Pursuit::updateAircraft(const City& city, const StreetCamera& camera) {
             spawn.height = std::max(player.height + 720, floor + 570);
             spawn.yaw = heading(spawn, player);
             air.position = spawn;
+            air.hull = spawn;
+            air.hull.height += 115;
             air.side = side;
             air.active = true;
 #ifdef CITY_VERIFY
@@ -589,34 +957,54 @@ void Pursuit::updateAircraft(const City& city, const StreetCamera& camera) {
     }
 
     auto& p = air.position;
-    const auto goal = streetOffset(player, air.side * 720, 2240);
+    if (air.mode == Mode::Follow && mayDeploy && ticks >= kResponseFrames && ticks >= nextAirDrop &&
+        ticks % 24 == 0 && streetDistanceSquared(p, player) < square(3350)) {
+        findDrop(city, traffic);
+    }
+    if (air.mode == Mode::Approach && (!mayDeploy || ++air.maneuver > 270 ||
+        streetDistanceSquared(air.landing, player) > square(3500))) finishDrop(true);
+    const auto goal = air.mode == Mode::Follow ? streetOffset(player, air.side * 720, 2240) : air.landing;
     const float dx = goal.x - p.x, dy = goal.y - p.y;
-    const float pace = std::min(.044f, 68 / std::max(1.0f, std::hypot(dx, dy)));
-    air.vx += std::clamp(dx * pace - air.vx, -2.9f, 2.9f);
-    air.vy += std::clamp(dy * pace - air.vy, -2.9f, 2.9f);
-    StreetPosition next{p.x + air.vx, p.y + air.vy, p.height, p.yaw};
-    float floor;
-    if (flightFloor(city, next, floor)) {
-        auto probe = next;
-        probe.x += air.vx * 8;
-        probe.y += air.vy * 8;
-        float ahead;
-        if (flightFloor(city, probe, ahead)) floor = std::max(floor, ahead);
-        const float height = std::max(player.height + 620, floor + 535);
-        next.height += std::clamp(height - next.height, -16.0f, 34.0f);
-        if (next.height >= floor + 255 && city.aircraftClear(next, 180, 300)) {
-            p = next;
-        } else {
-            // Gain height over the safe position before moving through an obstruction.
-            p.height = std::min(15600.0f, p.height + 34);
-        }
+    if (air.mode == Mode::Approach && dx * dx + dy * dy < square(85) &&
+        air.vx * air.vx + air.vy * air.vy < square(6) &&
+        p.height <= air.landing.height + 960 && p.height >= air.landing.height + 420) {
+        air.mode = Mode::Hover;
+        air.maneuver = 0;
+        air.vx = air.vy = 0;
+    }
+    if (air.mode == Mode::Hover) {
+        lowerTeam(city, traffic);
     } else {
-        air.vx *= .72f;
-        air.vy *= .72f;
+        const float pace = std::min(.044f, 68 / std::max(1.0f, std::hypot(dx, dy)));
+        air.vx += std::clamp(dx * pace - air.vx, -2.9f, 2.9f);
+        air.vy += std::clamp(dy * pace - air.vy, -2.9f, 2.9f);
+        StreetPosition next{p.x + air.vx, p.y + air.vy, p.height, p.yaw};
+        float floor;
+        if (flightFloor(city, next, floor)) {
+            auto probe = next;
+            probe.x += air.vx * 8;
+            probe.y += air.vy * 8;
+            float ahead;
+            if (flightFloor(city, probe, ahead)) floor = std::max(floor, ahead);
+            const float height = std::max(air.mode == Mode::Approach ? air.landing.height + 605 : player.height + 620,
+                                          floor + 535);
+            next.height += std::clamp(height - next.height, -16.0f, 34.0f);
+            if (next.height >= floor + 255 && city.aircraftClear(next, 180, 300)) {
+                p = next;
+            } else {
+                // Gain height over the safe position before moving through an obstruction.
+                p.height = std::min(15600.0f, p.height + 34);
+            }
+        } else {
+            air.vx *= .72f;
+            air.vy *= .72f;
+        }
     }
     const float turn = std::remainder(heading(p, player) - p.yaw, kCircle);
     p.yaw += std::clamp(turn, -.067f, .067f);
     air.rotor = std::fmod(air.rotor + .34f, kCircle);
+    air.hull = p;
+    air.hull.height += 115;
     if (ticks % 20 == 0) {
         auto eye = p;
         eye.height += 120;
@@ -630,10 +1018,48 @@ void Pursuit::updateAircraft(const City& city, const StreetCamera& camera) {
     }
 }
 
+unsigned Pursuit::updateGuards(const City& city, const Traffic& traffic, const StreetPosition* exposed, bool& tracking) {
+    unsigned damage = 0;
+    for (unsigned i = 0; i < guards.size(); ++i) {
+        auto& post = guards[i];
+        const unsigned dispatch = blocks.dispatch(i);
+        if (post.dispatch != dispatch) post = {dispatch, {}};
+        if (!dispatch) continue;
+        for (unsigned j = 0; j < post.officers.size(); ++j) {
+            auto& guard = post.officers[j];
+            if (guard.onFoot()) {
+#ifdef GUARDS_VERIFY
+                const auto before = guard.rounds;
+#endif
+                const unsigned hit = guard.update(*this, city, traffic, exposed, j + i, ticks, Officer::Duty::Guard);
+#ifdef GUARDS_VERIFY
+                guardShots += before - guard.rounds;
+                if (hit) ++guardHits;
+#endif
+                damage += hit;
+                if (guard.aiming()) tracking = true;
+            } else if (guard.phase == Officer::Phase::Seated && guard.health && exposed && (ticks + j * 3) % 6 == 0) {
+                const auto& car = blocks.vehicle(i, j)->position;
+                if (streetDistanceSquared(car, city.player()) > square(kGuardExitRange) ||
+                    std::abs(car.height - city.player().height) > 160) continue;
+                const auto& partner = post.officers[(j + 1) % post.officers.size()];
+                StreetPosition door;
+                if (!exitPosition(city, traffic, car, door, partner.onFoot() ? &partner.position : nullptr)) continue;
+                guard.beginExit(door, j == 0 ? Weapon::Shotgun : Weapon::Uzi);
+#ifdef GUARDS_VERIFY
+                ++guardExits;
+#endif
+            }
+        }
+    }
+    return damage;
+}
+
 unsigned Pursuit::update(const City& city, const Traffic& traffic, const StreetCamera& camera,
                          bool onLand, const StreetPosition* exposed) {
     if (!stars) return 0;
     ++ticks;
+    blocks.update(city, traffic, *this, *roads, camera, stars, ticks, onLand);
     const auto& player = city.player();
     if (onLand) {
         target = player;
@@ -650,20 +1076,43 @@ unsigned Pursuit::update(const City& city, const Traffic& traffic, const StreetC
     }
 
     bool tracking = false;
-    unsigned damage = 0;
-    unsigned deployed = std::count_if(cruisers.begin(), cruisers.end(), [](const Cruiser& unit) {
-        return unit.active && unit.officer.onFoot() && unit.officer.health;
-    });
+    unsigned damage = updateGuards(city, traffic, onLand ? exposed : nullptr, tracking);
+    const unsigned patrolLimit = stars < kSwatLevel ? kFootUnits : kFootUnits - (stars - kSwatLevel + 1);
+    unsigned patrolFighting = 0;
     for (unsigned i = 0; i < stars; ++i) {
         auto& unit = cruisers[i];
-        if (unit.active && unit.officer.onFoot()) {
-            ++unit.ticks;
-            damage += unit.updateOfficer(*this, city, traffic, exposed, i);
-            if (unit.officer.aiming()) tracking = true;
-        } else if (unit.active) {
-            if (unit.update(*this, city, traffic, camera, onLand)) tracking = true;
-            if (unit.active && onLand && exposed && deployed < kFootUnits && unit.disembark(*this, city, traffic)) {
+        auto& officer = unit.officer;
+        if (!unit.active || !officer.onFoot()) continue;
+        const bool patrol = !officer.swat() && officer.health && officer.phase != Officer::Phase::Return;
+        // Relieve patrol officers in their cars so SWAT can take over without changing weapons on foot.
+        const bool relieved = patrol && patrolFighting >= patrolLimit;
+        if (patrol && !relieved) ++patrolFighting;
+        ++unit.ticks;
+        damage += officer.update(*this, city, traffic, relieved ? nullptr : exposed, i, unit.ticks, Officer::Duty::Patrol);
+        if (officer.phase == Officer::Phase::Retired && !unit.car.burning()) unit.active = false;
+        if (officer.aiming()) tracking = true;
+    }
+    unsigned deployed = 0, patrolOut = 0;
+    for (const auto& unit : cruisers) {
+        if (!unit.active || !unit.officer.onFoot() || !unit.officer.health) continue;
+        ++deployed;
+        if (!unit.officer.swat()) ++patrolOut;
+    }
+    for (unsigned i = 0; i < stars; ++i) {
+        auto& unit = cruisers[i];
+        if (unit.active && !unit.officer.onFoot()) {
+            if (!unit.officer.health || unit.car.disabled()) {
+                if (!unit.car.burning() && streetDistanceSquared(unit.car.position, player) > square(3800)) {
+                    unit.active = false;
+                }
+            } else if (unit.update(*this, city, traffic, camera, onLand)) {
+                tracking = true;
+            }
+            const bool mayDeploy = unit.swatTransport || patrolOut < patrolLimit;
+            if (unit.active && unit.officer.health && onLand && exposed && deployed < kFootUnits &&
+                mayDeploy && unit.disembark(*this, city, traffic)) {
                 ++deployed;
+                if (!unit.officer.swat()) ++patrolOut;
             }
         }
         const unsigned dispatch = kResponseFrames + 15 * i;
@@ -675,39 +1124,104 @@ unsigned Pursuit::update(const City& city, const Traffic& traffic, const StreetC
             if (unit.sight) tracking = true;
         }
     }
-    if (stars == kMaxLevel) updateAircraft(city, camera);
+    if (stars == kMaxLevel) {
+        damage += updateAirTeam(city, traffic, onLand ? exposed : nullptr, tracking);
+        updateAircraft(city, traffic, camera, onLand && exposed);
+    }
     if (tracking || (air.active && air.sight)) unseen = 0;
-    else if (++unseen >= kEscapeFrames) reset();
+    else if (++unseen >= kEscapeFrames && !crashImpact()) reset();
     return damage;
 }
 
-Pursuit::DrawPlan Pursuit::plan(const StreetCamera& camera, unsigned budget) const {
+void Pursuit::planOfficer(DrawPlan& plan, const StreetCamera& camera, unsigned budget, unsigned index) const {
+    const auto* officer = officerAt(index);
+    if (!officer || (!officer->onFoot() && officer->phase != Officer::Phase::Rappel) ||
+        !streetVisible(camera, officer->position, 165, 3250)) return;
+    const auto* actor = models->get(officer->swat() ? swatId : officerIds[index % officerIds.size()], true);
+    const unsigned frames = index >= kAirTeamStart ? kLandingPose + kLandingPoses :
+                            officer->swat() ? kRifleAimPose + 1 : kDownPose + kDownPoses;
+    if (!actor || actor->frames() < frames || actor->faces(true) > budget - plan.faces) return;
+    auto& ped = plan.foot[index];
+    ped.model = actor;
+    ped.pose = officer->pose;
+    plan.faces += actor->faces(true);
+    if (!officer->aiming()) return;
+    const auto* weapon = models->get(weaponIds[unsigned(officer->weapon)], true);
+    if (!weapon || weapon->faces(true) > budget - plan.faces) return;
+    plan.faces += weapon->faces(true);
+    ped.weapon = weapon;
+    ped.twoHanded = officer->weapon == Weapon::Shotgun;
+    if (officer->flash && kShotFaces <= budget - plan.faces) {
+        ped.flash = true;
+        plan.faces += kShotFaces;
+    }
+}
+
+Pursuit::DrawPlan Pursuit::plan(const StreetCamera& camera, unsigned budget, bool aircraftLocked) const {
     DrawPlan plan;
-    for (unsigned i = 0; i < stars; ++i) {
-        const auto& unit = cruisers[i];
-        const auto& officer = unit.officer;
-        if (!unit.active || !officer.onFoot() || !streetVisible(camera, officer.position, 165, 3250)) continue;
-        const auto* actor = models->get(officerIds[i % officerIds.size()], true);
-        if (!actor || actor->frames() < kDownPose + kDownPoses || actor->faces(true) > budget - plan.faces) continue;
-        auto& ped = plan.foot[i];
-        ped.model = actor;
-        ped.pose = officer.pose;
-        plan.faces += actor->faces(true);
-        if (officer.aiming()) {
-            if (!plan.sidearm) plan.sidearm = models->get(pistolId, true);
-            if (plan.sidearm && plan.sidearm->faces(true) <= budget - plan.faces) {
-                plan.faces += plan.sidearm->faces(true);
-                ped.armed = true;
-                if (officer.flash && kShotFaces <= budget - plan.faces) {
-                    ped.flash = true;
-                    plan.faces += kShotFaces;
-                }
+    const StreetPosition eye{camera.x, camera.y};
+    if (air.mode == AirSupport::Mode::Hover && airTeam[air.member].phase == Officer::Phase::Rappel &&
+        streetVisible(camera, air.position, 500, 9300)) {
+        const auto* helicopter = models->get(aircraftId, true);
+        if (helicopter && helicopter->faces(true) + kRopeFaces < budget) {
+            const unsigned index = kAirTeamStart + air.member;
+            planOfficer(plan, camera, budget - helicopter->faces(true) - kRopeFaces, index);
+            if (plan.foot[index].model) {
+                plan.air = helicopter;
+                plan.airLod = true;
+                plan.rope = index;
+                plan.ropeYaw = camera.yaw;
+                plan.faces += helicopter->faces(true) + kRopeFaces;
             }
         }
     }
-    const StreetPosition eye{camera.x, camera.y};
+    if (air.mode == AirSupport::Mode::Wreck && streetVisible(camera, air.position, 420, 7600)) {
+        plan.crashFire = air.maneuver < 32 && WeaponProjectile::kEffectFaces <= budget - plan.faces;
+        if (plan.crashFire) plan.faces += WeaponProjectile::kEffectFaces;
+        plan.crashSmoke = WeaponProjectile::kEffectFaces <= budget - plan.faces;
+        if (plan.crashSmoke) plan.faces += WeaponProjectile::kEffectFaces;
+    }
+    if (!plan.air && air.active && (aircraftLocked || !air.health) &&
+        (air.mode != AirSupport::Mode::Wreck || air.maneuver < 45) && streetVisible(camera, air.position, 500, 9300)) {
+        if (const auto* visual = models->get(aircraftId, true); visual && visual->faces(true) <= budget - plan.faces) {
+            plan.air = visual;
+            plan.airLod = true;
+            plan.faces += visual->faces(true);
+        }
+    }
+    std::array<unsigned, Roadblocks::kMax> orderedBlocks{0, 1};
+    const auto* first = blocks.position(0);
+    const auto* second = blocks.position(1);
+    if (second && (!first || streetDistanceSquared(eye, *second) < streetDistanceSquared(eye, *first))) {
+        std::swap(orderedBlocks[0], orderedBlocks[1]);
+    }
+    const auto planBarriers = [&](bool near) {
+        for (const unsigned i : orderedBlocks) {
+            for (unsigned j = 0; j < Roadblocks::kCarsPer; ++j) {
+                const auto* barrier = blocks.vehicle(i, j);
+                if (!barrier || !streetVisible(camera, barrier->position, 375, 5700) ||
+                    (streetDistanceSquared(eye, barrier->position) < square(2700)) != near) continue;
+                if (!plan.suv) plan.suv = models->get(swatVehicleId, true);
+                if (!plan.suv || plan.suv->faces(true) > budget - plan.faces) continue;
+                plan.barriers[i][j] = true;
+                plan.faces += plan.suv->faces(true);
+                plan.lod = true;
+            }
+        }
+    };
+    planBarriers(true);
+    for (unsigned i = 0; i < airTeam.size(); ++i) {
+        if (airTeam[i].onFoot()) planOfficer(plan, camera, budget, kAirTeamStart + i);
+    }
+    for (const unsigned i : orderedBlocks) {
+        for (unsigned j = 0; j < Roadblocks::kCarsPer; ++j) {
+            planOfficer(plan, camera, budget, kMaxLevel + i * Roadblocks::kCarsPer + j);
+        }
+    }
+    planBarriers(false);
+    for (unsigned i = 0; i < stars; ++i) planOfficer(plan, camera, budget, i);
     const float airDistance = streetDistanceSquared(eye, air.position);
-    if (air.active && streetVisible(camera, air.position, 500, 9300)) {
+    if (!plan.air && airTarget() && streetVisible(camera, air.position, 500, 9300)) {
         if (const auto* visual = models->get(aircraftId, true); visual && visual->faces(true) <= budget - plan.faces) {
             plan.air = visual;
             plan.airLod = true;
@@ -729,37 +1243,87 @@ Pursuit::DrawPlan Pursuit::plan(const StreetCamera& camera, unsigned budget) con
             *place = {i, distance};
         }
     }
-    const unsigned lowFaces = model.triangleCount(true), highFaces = model.triangleCount(false);
-    while (plan.cars < count && lowFaces <= budget - plan.faces) {
-        plan.ground[visible[plan.cars++].index] = kLod;
+    const auto faces = [&](unsigned index, bool lod) {
+        return cruisers[index].swatTransport ? plan.suv->faces(lod) : model.triangleCount(lod);
+    };
+    unsigned nearest = count;
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned index = visible[i].index;
+        if (cruisers[index].swatTransport) {
+            if (!plan.suv) plan.suv = models->get(swatVehicleId, true);
+            if (!plan.suv) continue;
+        }
+        const unsigned lowFaces = faces(index, true);
+        if (lowFaces > budget - plan.faces) continue;
+        if (nearest == count) nearest = i;
+        ++plan.cars;
+        plan.ground[index] = kLod;
         plan.faces += lowFaces;
     }
     // Fit visible units at low detail first. Spend remaining triangles on the nearest model.
-    if (plan.cars && visible.front().distance < square(1850) && highFaces - lowFaces <= budget - plan.faces) {
-        plan.ground[visible.front().index] = kFull;
-        plan.faces += highFaces - lowFaces;
+    if (nearest < count && visible[nearest].distance < square(1850)) {
+        const unsigned index = visible[nearest].index;
+        const unsigned upgrade = faces(index, false) - faces(index, true);
+        if (upgrade <= budget - plan.faces) {
+            plan.ground[index] = kFull;
+            plan.faces += upgrade;
+        }
     }
-    if (plan.air && airDistance < square(2400)) {
+    if (plan.air && air.health && plan.rope == kOfficerSlots && airDistance < square(2400)) {
         const unsigned upgrade = plan.air->faces(false) - plan.air->faces(true);
         if (upgrade <= budget - plan.faces) {
             plan.airLod = false;
             plan.faces += upgrade;
         }
     }
-    for (unsigned i = 0; i < plan.cars; ++i) if (plan.ground[visible[i].index] == kLod) plan.lod = true;
+    for (const auto mode : plan.ground) if (mode == kLod) plan.lod = true;
     plan.lod |= plan.airLod;
     return plan;
 }
 
-void Pursuit::draw(DrawPlan plan, int originX, int originY) const {
-    for (unsigned i = 0; i < plan.ground.size(); ++i) {
-        if (plan.ground[i]) model.draw(cruisers[i].car, originX, originY, 44, plan.ground[i] == kLod, false);
+void Pursuit::draw(DrawPlan plan, int originX, int originY, const WeaponProjectile& effects) const {
+    for (unsigned i = 0; i < plan.barriers.size(); ++i) {
+        for (unsigned j = 0; j < plan.barriers[i].size(); ++j) {
+            if (!plan.barriers[i][j]) continue;
+            const auto& car = *blocks.vehicle(i, j);
+            plan.suv->draw(car.position, originX, originY, 44, true, 0, 0, 0, 0, car.tint());
+        }
     }
-    if (plan.air) plan.air->draw(air.position, originX, originY, 45, plan.airLod, 0, air.rotor);
+    for (unsigned i = 0; i < plan.ground.size(); ++i) {
+        if (!plan.ground[i]) continue;
+        const auto& unit = cruisers[i];
+        const bool lod = plan.ground[i] == kLod;
+        if (unit.swatTransport) {
+            plan.suv->draw(unit.car.position, originX, originY, 44, lod, 0, unit.car.roll, unit.car.steering, 0,
+                           unit.car.tint());
+        } else {
+            model.draw(unit.car, originX, originY, 44, lod, false);
+        }
+    }
+    if (plan.air) plan.air->draw(air.position, originX, originY, 45, plan.airLod, 0, air.rotor, 0, air.bank);
+    if (plan.crashFire || plan.crashSmoke) {
+        effects.drawCrash(air.position, air.maneuver, originX, originY, plan.crashFire, plan.crashSmoke);
+    }
+    if (plan.rope != kOfficerSlots) {
+        auto hand = officerAt(plan.rope)->position;
+        hand.height += kRopeGripHeight;
+        const float dx = 5.5f * std::cos(plan.ropeYaw), dy = -5.5f * std::sin(plan.ropeYaw);
+        const auto vertex = [&](const StreetPosition& p, float side) {
+            glVertex3v16(std::lround((p.x + side * dx - originX) * kFixed), std::lround(p.height * kFixed),
+                         std::lround((originY - p.y - side * dy) * kFixed));
+        };
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glColor(RGB15(25, 23, 17));
+        glPolyFmt(POLY_ALPHA(31) | POLY_ID(47) | POLY_CULL_NONE);
+        glBegin(GL_TRIANGLES);
+        vertex(air.position, -1); vertex(air.position, 1); vertex(hand, 1);
+        vertex(air.position, -1); vertex(hand, 1); vertex(hand, -1);
+        glEnd();
+    }
     for (unsigned i = 0; i < plan.foot.size(); ++i) {
         const auto& ped = plan.foot[i];
         if (!ped.model) continue;
-        const auto& p = cruisers[i].officer.position;
+        const auto& p = officerAt(i)->position;
         glPushMatrix();
         glTranslatef32(std::lround((p.x - originX) * kFixed), std::lround(p.height * kFixed),
                        std::lround(-(p.y - originY) * kFixed));
@@ -767,14 +1331,14 @@ void Pursuit::draw(DrawPlan plan, int originX, int originY) const {
         glColor(RGB15(31, 31, 31));
         glPolyFmt(POLY_ALPHA(31) | POLY_ID(48) | POLY_CULL_NONE);
         ped.model->drawHere(true, ped.pose);
-        if (ped.armed) {
-            const auto& grip = ped.model->handgunGrip();
-            const auto& center = plan.sidearm->weaponCenter();
+        if (ped.weapon) {
+            const auto& grip = ped.twoHanded ? ped.model->twoHandedGrip() : ped.model->handgunGrip();
+            const auto& center = ped.weapon->weaponCenter();
             glTranslatef32(std::lround((grip[0] + center[2]) * kFixed), std::lround((grip[1] + center[1]) * kFixed),
                            std::lround((grip[2] - center[0]) * kFixed));
             glPushMatrix();
             glRotateYi(DEGREES_IN_CIRCLE / 4);
-            plan.sidearm->drawHere(true);
+            ped.weapon->drawHere(true);
             glPopMatrix(1);
             if (ped.flash) {
                 glBindTexture(GL_TEXTURE_2D, 0);

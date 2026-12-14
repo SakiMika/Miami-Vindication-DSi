@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "traffic.hpp"
+#include "vehicle-fires.hpp"
 
 namespace {
 
@@ -43,7 +44,7 @@ void Motorcycle::reset() {
 }
 
 bool Motorcycle::assignSpawn(const City& city, const Traffic& traffic, const SpawnMap& spawns, Roster::Id id) {
-    if (mounted) return false;
+    if (mounted || burning()) return false;
     if (id == Roster::kNone && placed &&
         streetDistanceSquared(bike.position, city.player()) < 4900 * 4900) return true;
     const auto choice = spawns.nearest(city.player(), Roster::Kind::Bike, 270, 4300, false, id,
@@ -71,7 +72,7 @@ bool Motorcycle::aroundBike(const StreetPosition& p, float width, float length) 
 }
 
 bool Motorcycle::inReach(const StreetPosition& person) const {
-    return placed && !mounted && aroundBike(person, 168, 236);
+    return placed && !mounted && !bike.disabled() && aroundBike(person, 168, 236);
 }
 
 bool Motorcycle::blocksWalker(const StreetPosition& person) const {
@@ -115,7 +116,12 @@ float Motorcycle::ride(City& city, const Traffic& traffic, unsigned held) {
     }
     const float target = .72f * bike.steering * std::min(std::abs(bike.speed) / 18, 1.0f);
     lean += std::clamp(target - lean, -.044f, .044f);
+    bike.damageFromImpact(impact);
     return impact;
+}
+
+void Motorcycle::collectVehicles(VehicleFires& fires) {
+    if (placed) fires.add(bike);
 }
 
 bool Motorcycle::visible(const City&, const StreetCamera& camera) {
@@ -134,7 +140,7 @@ StreetPosition Motorcycle::rider() const {
 void Motorcycle::draw(int originX, int originY) const {
     const auto& p = bike.position;
     if (visual) {
-        visual->draw(p, originX, originY, 45, distant, 0, bike.roll, bike.steering, lean);
+        visual->draw(p, originX, originY, 45, distant, 0, bike.roll, bike.steering, lean, bike.tint());
         return;
     }
     glPushMatrix();
@@ -142,7 +148,7 @@ void Motorcycle::draw(int originX, int originY) const {
                    std::lround((p.height + 1) * kWorldFixed), std::lround((originY - p.y) * kWorldFixed));
     glRotateYi(angle(-p.yaw));
     if (lean) glRotateZi(angle(-lean));
-    glColor(RGB15(31, 31, 31));
+    glColor(bike.tint());
     glPolyFmt(POLY_ALPHA(31) | POLY_ID(45) | POLY_CULL_NONE);
     body.draw();
     for (unsigned i = 0; i < pivots.size(); ++i) {

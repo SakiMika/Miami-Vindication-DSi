@@ -27,8 +27,9 @@ public:
         const std::array<s16, 3>& riderOffset() const { return seat; }
         const std::array<s16, 3>& weaponCenter() const { return seat; }
         const std::array<s16, 3>& handgunGrip() const { return seat; }
+        const std::array<s16, 3>& twoHandedGrip() const { return rifleGrip; }
         void draw(const StreetPosition& p, int originX, int originY, unsigned polyId, bool lod,
-                  unsigned pose = 0, float roll = 0, float steer = 0, float bank = 0) const;
+                  unsigned pose = 0, float roll = 0, float steer = 0, float bank = 0, u16 tint = RGB15(31, 31, 31)) const;
         void drawHere(bool lod, unsigned pose = 0, float roll = 0, float steer = 0) const;
         void drawDriver(const StreetPosition& p, int originX, int originY) const;
 
@@ -50,6 +51,7 @@ public:
         unsigned poseCount = 0, extent = 0, seated = 0;
         std::array<unsigned, 2> total{};
         std::array<s16, 3> seat{};
+        std::array<s16, 3> rifleGrip{};
         std::vector<Part> parts;
         int texture = 0;
 

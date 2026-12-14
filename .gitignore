@@ -1,0 +1,12 @@
+/build*/
+/city-assets/
+/data/
+/dist/
+/nitrofiles/
+/tmp/
+*.nds
+*.elf
+*.sav
+*.srm
+.env
+__pycache__/

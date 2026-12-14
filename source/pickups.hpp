@@ -26,7 +26,7 @@ public:
     Weapon collectedWeapon() const { return received.weapon; }
     unsigned collectedRounds() const { return received.rounds; }
     bool collectedDrop() const { return receivedDrop; }
-#ifdef LOOT_VERIFY
+#if defined(LOOT_VERIFY) || defined(SWAT_VERIFY) || defined(GUARDS_VERIFY)
     unsigned testDropCount() const;
     const StreetPosition* testDropPosition() const;
 #endif

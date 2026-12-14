@@ -33,7 +33,7 @@ public:
     bool fire();
     void reload();
 
-#ifdef WEAPONS_VERIFY
+#if defined(WEAPONS_VERIFY) || defined(SWAT_VERIFY)
     const auto& testSlot(Weapon weapon) const { return slot(weapon); }
 #endif
 #ifdef SUPPLIES_VERIFY
@@ -57,18 +57,24 @@ private:
 
 class WeaponProjectile {
 public:
-    static constexpr unsigned kTextureBytes = 512;
+    static constexpr unsigned kTextureBytes = 1536;
+    static constexpr unsigned kEffectFaces = 4;
     bool load();
     void reset();
     bool flying() const { return duration != 0; }
     void launch(Attack attack, Roster::Id model, const StreetPosition& from,
-                const StreetPosition* target, float range);
-    bool step(const City& city);
+                const StreetPosition* target, float range, bool airTarget = false);
+    bool step(const City& city, const StreetPosition* airTarget = nullptr);
     unsigned prepare(Roster& roster, const StreetCamera& camera, unsigned budget);
     void draw(const City& city) const;
+    void drawCrash(const StreetPosition& position, unsigned age, int originX, int originY,
+                   bool fire, bool smoke) const;
+    void drawVehicleFire(const StreetPosition& position, unsigned frame, int originX, int originY,
+                         bool fire, bool smoke) const;
 
     const StreetPosition& impact() const { return position; }
     float radius() const;
+    Attack attack() const { return type; }
 
 private:
     StreetPosition source, goal, position;
@@ -76,5 +82,5 @@ private:
     Roster::Id asset = Roster::kNone;
     Attack type = Attack::None;
     unsigned elapsed = 0, duration = 0, burst = 0, faces = 0;
-    int fireTexture = 0;
+    std::array<int, 2> textures{};
 };

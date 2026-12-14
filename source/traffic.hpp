@@ -8,6 +8,7 @@
 #include "weapons.hpp"
 
 class Pursuit;
+class VehicleFires;
 
 class Traffic {
 public:
@@ -39,18 +40,31 @@ public:
     void clearTarget() { locked = -1; }
     const StreetPosition* target(const StreetPosition& player) const;
     bool shoot(const City& city, const WeaponSpec& weapon);
-    bool blast(const City& city, const StreetPosition& center, float radius);
+    bool blast(const City& city, const StreetPosition& center, float radius, Attack attack);
+    void damageFromBlast(const City& city, const Blast& blast);
+    void collectVehicles(VehicleFires& fires);
     bool blocksOnFoot(const StreetPosition& position) const;
     bool blocksRoadVehicle(const StreetPosition& position, float padding) const;
     const Vehicle* roadObstacle(const StreetPosition& position, float padding) const;
     bool driving() const { return controlled >= 0; }
     unsigned drivenFaces() const { return driving() ? carFaces(cars[controlled], false) : 0; }
     int speedKmh() const { return driving() ? cars[controlled].car.speedKmh() : 0; }
+    unsigned vehicleHealth() const { return driving() ? cars[controlled].car.health() : 0; }
+    bool vehicleBurning() const { return driving() && cars[controlled].car.burning(); }
     const char* prompt(const StreetPosition& player) const;
     DrawPlan plan(const StreetCamera& camera, unsigned budget) const;
     void draw(const DrawPlan& plan, int originX, int originY) const;
 
 #ifdef CITY_VERIFY
+#ifdef VEHICLE_CHAIN_VERIFY
+    bool testStageChain(const City& city, const Blast& blast);
+    const Vehicle& testChainCar(unsigned index) const { return cars[index].car; }
+    unsigned testChainPersonHealth() const { return people[0].health; }
+#endif
+#ifdef CRASH_DAMAGE_VERIFY
+    void testStageCrash(const City& city, const Blast& blast);
+    void testCrashHealth(volatile s32* result) const;
+#endif
     unsigned hitCount = 0, hijackCount = 0, boardedCount = 0, exitCount = 0;
     unsigned movingCars = 0, movingPeople = 0, civilianRespawns = 0, driverRespawns = 0;
     unsigned fleeingDrivers() const;
@@ -86,6 +100,7 @@ private:
         u16 home = SpawnMap::kNoSite;
         const Roster::Model* visual = nullptr;
         const Roster::Model* driverVisual = nullptr;
+        unsigned driverHealth = 100;
     };
     struct Person {
         StreetPosition position;
@@ -95,6 +110,7 @@ private:
         bool active = false, walking = false;
         Roster::Id asset = Roster::kNone;
         const Roster::Model* visual = nullptr;
+        unsigned health = 100;
 
         unsigned pose() const;
     };
@@ -102,7 +118,7 @@ private:
     bool vehicleRoom(const StreetPosition& point, unsigned ignore, float padding) const;
     int closestCar(const StreetPosition& player) const;
     void populate(const City& city);
-    bool parkAtSite(const City& city, unsigned index, bool roadblocks, Roster::Id requested = Roster::kNone);
+    bool parkAtSite(const City& city, unsigned index, Roster::Id requested = Roster::kNone);
     bool spawnDriver(const City& city, unsigned index, unsigned salt);
     void advanceCar(const City& city, unsigned index);
     void advancePerson(const City& city, Person& person);

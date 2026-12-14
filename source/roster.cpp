@@ -13,11 +13,11 @@ template <class T> bool read(FILE* file, T& value) {
     return std::fread(&value, sizeof(value), 1, file) == 1;
 }
 
-void atPosition(const StreetPosition& p, int originX, int originY, unsigned polyId) {
+void atPosition(const StreetPosition& p, int originX, int originY, unsigned polyId, u16 tint = RGB15(31, 31, 31)) {
     glTranslatef32(std::lround((p.x - originX) * kFixed), std::lround(p.height * kFixed),
                    std::lround((originY - p.y) * kFixed));
     glRotateYi(angle(-p.yaw));
-    glColor(RGB15(31, 31, 31));
+    glColor(tint);
     glPolyFmt(POLY_ALPHA(31) | POLY_ID(polyId) | POLY_CULL_NONE);
 }
 }
@@ -125,10 +125,13 @@ bool Roster::Model::load(FILE* file, const Entry& entry, int textureId) {
     static_assert(sizeof(Header) == 14 && sizeof(PartHeader) == 8);
     constexpr unsigned textureBytes = 2 + 512 + 2048;
     Header header{};
-    if (std::fseek(file, entry.offset, SEEK_SET) != 0 || !read(file, header) ||
-        std::memcmp(header.magic, "RMD1", 4) || !header.parts || header.parts > 6 ||
-        !header.poses || header.poses > 44 || !header.size || header.size > 4000 ||
-        std::fseek(file, textureBytes, SEEK_CUR) != 0) return false;
+    if (std::fseek(file, entry.offset, SEEK_SET) != 0 || !read(file, header)) return false;
+    const bool twoGrips = !std::memcmp(header.magic, "RMD2", 4);
+    if ((!twoGrips && std::memcmp(header.magic, "RMD1", 4)) || !header.parts || header.parts > 6 ||
+        !header.poses || header.poses > 59 || !header.size || header.size > 4000) return false;
+    if (twoGrips && !read(file, rifleGrip)) return false;
+    const long textureOffset = std::ftell(file);
+    if (textureOffset < 0 || std::fseek(file, textureBytes, SEEK_CUR) != 0) return false;
     poseCount = header.poses;
     seat = header.seat;
     extent = header.size;
@@ -146,7 +149,7 @@ bool Roster::Model::load(FILE* file, const Entry& entry, int textureId) {
         else for (unsigned i = 0; i < total.size(); ++i) total[i] += part.lod[i].faces;
     }
     if (total[0] > 350 || std::ftell(file) != long(entry.offset + entry.bytes) ||
-        std::fseek(file, entry.offset + sizeof(Header), SEEK_SET) != 0 ||
+        std::fseek(file, textureOffset, SEEK_SET) != 0 ||
         !loadIndexedVehicleTexture(file, textureId, 64, 32, 256)) return false;
     texture = textureId;
     return true;
@@ -169,9 +172,9 @@ void Roster::Model::drawHere(bool lod, unsigned pose, float roll, float steer) c
 }
 
 void Roster::Model::draw(const StreetPosition& p, int originX, int originY, unsigned polyId, bool lod,
-                         unsigned pose, float roll, float steer, float bank) const {
+                         unsigned pose, float roll, float steer, float bank, u16 tint) const {
     glPushMatrix();
-    atPosition(p, originX, originY, polyId);
+    atPosition(p, originX, originY, polyId, tint);
     if (bank) glRotateZi(angle(-bank));
     drawHere(lod, pose, roll, steer);
     glPopMatrix(1);

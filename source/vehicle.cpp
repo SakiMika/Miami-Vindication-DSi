@@ -1,4 +1,5 @@
 #include "vehicle.hpp"
+#include "blast.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -134,7 +135,37 @@ bool Vehicle::advance(const City& city, float stride, float yaw, RoadVehicle typ
     return true;
 }
 
+void Vehicle::damageFromBlast(const City& city, const Blast& blast) {
+    if (disabled()) return;
+    auto body = position;
+    body.height += 65;
+    damage(blast.damage(city, body, blast.vehiclePower));
+}
+
+void Vehicle::damageFromImpact(float impact) {
+    if (impact >= 12) damage(std::lround((impact - 8) * 2.1f));
+}
+
+void Vehicle::damage(unsigned amount) {
+    integrity -= std::min(integrity, amount);
+    if (disabled()) speed = steering = 0;
+}
+
+namespace {
+constexpr unsigned kBlastFxFrames = 65;
+}
+
+bool Vehicle::updateFire() {
+    return disabled() && fireAge < kBurnFrames + kBlastFxFrames && ++fireAge == kBurnFrames;
+}
+
+Vehicle::Fire Vehicle::fire() const {
+    if (!disabled()) return integrity <= 30 ? Fire::Smoke : Fire::None;
+    if (fireAge < kBurnFrames) return Fire::Burning;
+    return fireAge < kBurnFrames + kBlastFxFrames ? Fire::Blast : Fire::None;
+}
 float Vehicle::drive(City& city, unsigned held, RoadVehicle type) {
+    if (disabled()) return 0;
     const bool motorcycle = type == RoadVehicle::Motorcycle;
     const int throttle = bool(held & KEY_UP) - bool(held & KEY_DOWN);
     const int turn = bool(held & KEY_RIGHT) - bool(held & KEY_LEFT);
@@ -142,7 +173,9 @@ float Vehicle::drive(City& city, unsigned held, RoadVehicle type) {
     if (throttle) {
         const bool braking = speed * throttle < 0;
         const float delta = (braking ? 1.7f : throttle > 0 ? .58f : .38f) * throttle;
-        speed = std::clamp(speed + delta, motorcycle ? -5.0f : -12.0f, motorcycle ? 38.0f : 32.0f);
+        const float scale = speedScale();
+        speed = std::clamp(speed + delta, (motorcycle ? -5.0f : -12.0f) * scale,
+                           (motorcycle ? 38.0f : 32.0f) * scale);
         if (braking && speed * throttle > 0) speed = 0;
     } else {
         speed -= std::clamp(speed, -.26f, .26f);
@@ -175,7 +208,7 @@ void VehicleModel::draw(const Vehicle& car, int originX, int originY, unsigned i
     glTranslatef32(std::lround((p.x - originX) * kWorldFixed), std::lround((p.height + 3) * kWorldFixed),
                    std::lround((originY - p.y) * kWorldFixed));
     glRotateYi(dsAngle(-p.yaw));
-    glColor(RGB15(31, 31, 31));
+    glColor(car.tint());
     glPolyFmt(POLY_ALPHA(31) | POLY_ID(id) | POLY_CULL_NONE);
     bodies[lod].draw();
     for (unsigned i = 0; i < wheels.size(); ++i) {

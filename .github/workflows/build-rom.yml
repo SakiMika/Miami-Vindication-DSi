@@ -1,0 +1,106 @@
+name: Build Nintendo DSi ROM
+run-name: "Miami DSi · ${{ inputs.build_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: ID created by the local builder
+        required: true
+        type: string
+      release_id:
+        description: Draft release containing the user data ZIP
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      PRIVATE_REPO: ${{ github.event.repository.private }}
+      TOOLCHAIN_IMAGE: devkitpro/devkitarm:20260610
+    steps:
+      - name: Check build request
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRIVATE_REPO" = true || { echo "::error::Send user game data to a private build repository"; exit 1; }
+          [[ "$BUILD_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          [[ "$RELEASE_ID" =~ ^[0-9]{1,20}$ ]]
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Fetch and validate user data
+        id: data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")
+          asset=$(jq -ce --arg tag "miami-input-$BUILD_ID" \
+            'select(.draft and .tag_name == $tag) | (.assets | map(select(.name == "assets.zip" and .state == "uploaded")) | select(length == 1) | .[0])' \
+            <<< "$release")
+          echo "authorized=true" >> "$GITHUB_OUTPUT"
+          asset_id=$(jq -r .id <<< "$asset")
+          expected_size=$(jq -r .size <<< "$asset")
+          expected_digest=$(jq -r '.digest // ""' <<< "$asset")
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$RUNNER_TEMP/assets.zip"
+          test "$(stat -c '%s' "$RUNNER_TEMP/assets.zip")" = "$expected_size"
+          if [[ "$expected_digest" =~ ^sha256:([0-9a-f]{64})$ ]]; then
+            printf '%s  %s\n' "${BASH_REMATCH[1]}" "$RUNNER_TEMP/assets.zip" | sha256sum -c -
+          fi
+          python3 tools/unpack-data.py "$RUNNER_TEMP/assets.zip" "$RUNNER_TEMP/miami-data"
+
+      - name: Build and verify NitroFS
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" --workdir /src --network none \
+            --entrypoint /bin/bash \
+            -e HOME=/tmp -e DEVKITPRO=/opt/devkitpro -e DEVKITARM=/opt/devkitpro/devkitARM \
+            -e LIBNDS=/opt/devkitpro/libnds \
+            -v "$PWD:/src" -v "$RUNNER_TEMP/miami-data:/data:ro" \
+            -v "$(command -v node):/usr/local/bin/node:ro" \
+            "$TOOLCHAIN_IMAGE" -euc '
+              export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitARM/bin:/usr/local/bin:$PATH"
+              node tools/prepare-assets.cjs /data
+              campaign=/src/missions/campaign.json
+              if [ -f /data/campaign.json ]; then campaign=/data/campaign.json; fi
+              make -j2 CITY_ASSETS=/data MISSION_DATA="$campaign"
+              mkdir -p dist
+              cp miami-dsi.nds dist/Miami-Street-View-DSi.nds
+              ndstool -x dist/Miami-Street-View-DSi.nds -d /tmp/nitro-check
+              cmp /tmp/nitro-check/missions/campaign.bin nitrofiles/missions/campaign.bin
+              test -s /tmp/nitro-check/city/world.idx
+              test -s /tmp/nitro-check/roster/models.bin
+              cd dist
+              sha256sum Miami-Street-View-DSi.nds > SHA256SUMS.txt
+            '
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Miami-Street-View-DSi
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Delete the temporary draft input release
+        if: ${{ always() && steps.data.outputs.authorized == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"

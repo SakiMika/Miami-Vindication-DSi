@@ -135,7 +135,7 @@ bool Avatar::load() {
     using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
     File file(std::fopen("nitro:/models/locomotion.bin", "rb"), std::fclose);
     PackHeader header{};
-    if (!file || !read(file.get(), header) || std::memcmp(header.magic, "MVA9", 4) != 0 ||
+    if (!file || !read(file.get(), header) || std::memcmp(header.magic, "MVAA", 4) != 0 ||
         header.vertices != kVertices || header.clips != kClipCount || header.width != 128 ||
         header.height != 128 || header.atlasWidth != 512 || header.atlasHeight != 512 ||
         header.x + header.width > header.atlasWidth || header.y + header.height > header.atlasHeight ||
@@ -178,7 +178,7 @@ bool Avatar::load() {
             vertex.sourceIndex = corner[1];
         }
     }
-    if (!read(file.get(), aims)) return false;
+    if (!read(file.get(), aims) || !read(file.get(), raisedAims)) return false;
     for (unsigned i = unsigned(Motion::Reload); i < clips.size(); ++i) {
         auto& clip = clips[i];
         clip.grips.resize(clip.poses.size());
@@ -274,7 +274,7 @@ void Avatar::update(Motion motion, float moved, float actionProgress) {
 
 void Avatar::drawWorld(float x, float y, float height, float yaw, float lift, bool lod,
                        const Roster::Model* weapon, WeaponPose pose, bool aiming, unsigned recoil, bool flash,
-                       float lean) {
+                       float lean, bool elevatedAim) {
     constexpr float fixed = 4096.0f / 3200;
     glPushMatrix();
     glTranslatef32(std::lround(x * fixed), std::lround((height + 1) * fixed), std::lround(-y * fixed));
@@ -282,7 +282,8 @@ void Avatar::drawWorld(float x, float y, float height, float yaw, float lift, bo
     if (lean) glRotateZi(int(-lean * DEGREES_IN_CIRCLE / (2 * kPi)));
     glColor(RGB15(31, 31, 31));
     auto& mesh = body[lod];
-    const auto& aim = aims[unsigned(pose)];
+    const unsigned group = unsigned(pose);
+    const auto& aim = elevatedAim && group < raisedAims.size() ? raisedAims[group] : aims[group];
     for (const auto& target : targets[lod]) {
         auto p = current[target.source];
         if (aiming) {

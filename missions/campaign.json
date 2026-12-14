@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "missions": [
+    {
+      "id": 1,
+      "title": "Quick Delivery",
+      "start": { "checkpoint": 2 },
+      "objectives": [
+        { "kind": "reach", "travel": "foot", "target": { "checkpoint": 3 }, "seconds": 90, "hint": "PICK UP THE PACKAGE AT THE FLAG" },
+        { "kind": "reach", "travel": "foot", "target": { "checkpoint": 4 }, "seconds": 90, "hint": "DELIVER THE PACKAGE AT THE FLAG" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Neighborhood Survey",
+      "start": { "checkpoint": 2 },
+      "objectives": [
+        { "kind": "reach", "travel": "foot", "target": { "checkpoint": 4 }, "seconds": 180, "hint": "WALK TO THE FIRST SURVEY POINT" },
+        { "kind": "reach", "travel": "foot", "target": { "checkpoint": 3 }, "seconds": 180, "hint": "REACH THE SECOND SURVEY POINT" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Lose the Tail",
+      "start": { "checkpoint": 4 },
+      "objectives": [
+        { "kind": "evade", "minimumWanted": 1, "seconds": 120, "hint": "GET ONE STAR THEN LOSE THE POLICE" },
+        { "kind": "reach", "travel": "foot", "target": { "checkpoint": 2 }, "seconds": 240, "hint": "REACH THE SAFE POINT ON FOOT" }
+      ]
+    }
+  ]
+}

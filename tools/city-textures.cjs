@@ -65,7 +65,7 @@ function rgb555([r, g, b]) {
   return (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10);
 }
 
-function readMip(filename, w, h) {
+function readMip(filename, w, h, preserveAlpha = false) {
   const b = fs.readFileSync(filename);
   const format = b.toString('ascii', 84, 88);
   if (b.toString('ascii', 0, 4) !== 'DDS ' || b.readUInt32LE(4) !== 124 ||
@@ -108,8 +108,9 @@ function readMip(filename, w, h) {
       for (let i = 0; i < 16; ++i) {
         const k = (indices >>> (2 * i)) & 3;
         const ab = dxt5 ? b.readUIntLE(offset + 2 + 3 * (i >> 3), 3) : 0;
-        const opaque = dxt5 ? alpha[(ab >>> (3 * (i & 7))) & 7] >= 128 : full || k !== 3;
-        pixels[(y + (i >> 2)) * w + x + (i & 3)] = opaque ? lut[k] : -1;
+        const opacity = dxt5 ? alpha[(ab >>> (3 * (i & 7))) & 7] : (full || k !== 3 ? 255 : 0);
+        pixels[(y + (i >> 2)) * w + x + (i & 3)] = preserveAlpha ? lut[k] | (opacity << 15) :
+                                                   opacity >= 128 ? lut[k] : -1;
       }
     }
   }

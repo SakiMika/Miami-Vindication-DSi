@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Miami DSi · Build ROM</title>
+<style>
+  :root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #173047; background: #edf3f5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 880px; margin: 0 auto; padding: clamp(24px, 6vw, 66px) 20px; }
+  header { background: #12304a; color: #f7fcff; padding: clamp(22px, 5vw, 44px); border-radius: 18px 18px 0 0; }
+  header p { margin: .5em 0 0; color: #c6dce8; }
+  h1 { margin: 0; font-size: clamp(1.8rem, 5vw, 2.8rem); line-height: 1.1; }
+  h2 { margin: 0 0 10px; font-size: 1.14rem; }
+  form { display: grid; gap: 26px; padding: clamp(20px, 5vw, 40px); background: white; border-radius: 0 0 18px 18px; box-shadow: 0 12px 30px #18344912; }
+  fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+  legend { font-weight: 700; font-size: 1.15rem; padding: 0; margin-bottom: 8px; }
+  .columns { display: grid; gap: 16px; }
+  @media (min-width: 650px) { .columns { grid-template-columns: 1fr 1fr; } }
+  label { display: block; font-weight: 650; }
+  input { display: block; width: 100%; padding: .7rem .85rem; background: #f7fafb; border: 1px solid #8c9fac; border-radius: 9px; font: inherit; color: inherit; }
+  input[type=file] { padding: .65rem; }
+  input[type=file]::file-selector-button { background: #dcecf0; border: 0; border-radius: 6px; padding: .55rem .8rem; margin-right: 12px; color: #173047; font: inherit; font-weight: 650; }
+  label + input { margin: 6px 0 0; }
+  .help { color: #365467; margin: 8px 0 0; font-size: .93rem; }
+  a { color: #07647a; text-underline-offset: 3px; overflow-wrap: anywhere; }
+  button { border: none; background: #086b70; color: white; border-radius: 9px; padding: .85rem 1.4rem; font: inherit; font-weight: 720; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 3px solid #d47508; outline-offset: 3px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  .notice, .result { padding: 14px 17px; border-radius: 10px; background: #e9f4f4; margin: 0; }
+  .notice { background: #fff1d8; }
+  .result[data-error=true] { background: #ffe8e5; }
+  .result p { margin: 0; }
+  .result a { display: inline-block; margin: 8px 18px 0 0; font-weight: 700; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Build ROM Miami DSi</h1>
+    <p>Chọn bộ dữ liệu của bạn và build qua GitHub Actions.</p>
+  </header>
+  <form id="builder">
+    <p class="notice" id="local-help" hidden>Để gửi dữ liệu, chạy <strong>Open-Builder.cmd</strong> trong thư mục mã nguồn. Trên macOS hoặc Linux, chạy <code>node tools/serve-builder.cjs --open</code>.</p>
+    <fieldset>
+      <legend>Dữ liệu game</legend>
+      <label for="data">File ZIP</label>
+      <input id="data" type="file" accept=".zip,application/zip" required aria-describedby="data-help">
+      <p class="help" id="data-help">ZIP chứa thư mục dữ liệu <code>Gangstar2</code> đã giải nén. Có thể đặt <code>campaign.json</code> cạnh <code>miami.bdae</code> để build chiến dịch riêng.</p>
+      <p class="help" id="file-size" aria-live="polite"></p>
+    </fieldset>
+    <fieldset>
+      <legend>GitHub Actions</legend>
+      <div class="columns">
+        <div>
+          <label for="repo">Repository riêng tư</label>
+          <input id="repo" type="text" placeholder="chu-so-huu/miami-dsi" autocapitalize="none" autocomplete="off" spellcheck="false" required>
+        </div>
+        <div>
+          <label for="token">GitHub token</label>
+          <input id="token" type="password" autocomplete="off" required aria-describedby="token-help">
+        </div>
+      </div>
+      <p class="help" id="token-help">Chọn token dành cho repository này, với quyền <strong>Contents</strong> và <strong>Actions</strong> ở mức <strong>Read and write</strong>. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Tạo token</a></p>
+    </fieldset>
+    <div class="actions">
+      <button type="submit" id="submit">Gửi dữ liệu và build</button>
+      <p class="help">ZIP được gửi vào bản nháp trên repository bạn chọn.</p>
+    </div>
+    <div class="result" hidden id="result">
+      <p role="status" aria-live="polite" id="status"></p>
+      <a href="#" id="run" target="_blank" rel="noopener noreferrer" hidden>Mở lượt build</a>
+      <a href="#" id="artifact" target="_blank" rel="noopener noreferrer" hidden>Tải ROM từ Artifacts</a>
+    </div>
+  </form>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const form = byId('builder');
+  const runLink = byId('run');
+  const artifactLink = byId('artifact');
+  const data = byId('data');
+  const button = byId('submit');
+  const local = location.protocol === 'http:' && location.hostname === '127.0.0.1';
+  byId('local-help').hidden = local;
+  button.disabled = !local;
+
+  function status(message, error = false) {
+    byId('result').hidden = false;
+    byId('result').dataset.error = String(error);
+    byId('status').textContent = message;
+  }
+
+  data.addEventListener('change', () => {
+    const selected = data.files[0];
+    byId('file-size').textContent = selected ?
+      selected.name + ' · ' + (selected.size / 1048576).toLocaleString('vi-VN', {maximumFractionDigits: 1}) + ' MiB' : '';
+  });
+
+  async function request(endpoint, options) {
+    const response = await fetch(endpoint, options);
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || 'Không thực hiện được yêu cầu build.');
+    return payload;
+  }
+
+  async function monitor(repo, token, run) {
+    const auth = {authorization: 'Bearer ' + token};
+    const statusUrl = '/api/status?' + new URLSearchParams({repo, run: run.id});
+    for (let attempt = 0; attempt < 220; ++attempt) {
+      await new Promise(resolve => setTimeout(resolve, attempt ? 10000 : 1500));
+      let state;
+      try {
+        state = await request(statusUrl, {headers: auth});
+      } catch (error) {
+        if (attempt < 3) continue;
+        throw error;
+      }
+      if (state.status !== 'completed') {
+        status(state.status === 'in_progress' ? 'GitHub Actions đang build ROM…' : 'Lượt build đang chờ runner…');
+        continue;
+      }
+      if (state.conclusion === 'success') {
+        status('Build hoàn tất. Mở Artifacts bằng tài khoản có quyền vào repository.');
+        if (state.artifact) {
+          artifactLink.href = state.artifact;
+          artifactLink.hidden = false;
+        }
+      } else {
+        status('Lượt build kết thúc với trạng thái ' + (state.conclusion || 'không xác định') + '. Mở lượt build để xem log.', true);
+      }
+      return;
+    }
+    status('Mở lượt build để xem tiến độ hiện tại.');
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!local) return;
+    const file = data.files[0];
+    if (!file || file.size >= 2 * 1024 ** 3 || !/\.zip$/i.test(file.name)) {
+      status('Chọn file ZIP nhỏ hơn 2 GiB.', true);
+      return;
+    }
+    const repo = byId('repo').value.trim();
+    const token = byId('token').value.trim();
+    runLink.hidden = artifactLink.hidden = true;
+    button.disabled = true;
+    try {
+      status('Đang gửi ZIP qua trình build cục bộ…');
+      const run = await request('/api/build?' + new URLSearchParams({repo}), {
+        method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type': 'application/zip'}, body: file,
+      });
+      byId('token').value = '';
+      runLink.href = run.url;
+      runLink.hidden = false;
+      status('GitHub Actions đã nhận yêu cầu build.');
+      if (run.id) await monitor(repo, token, run);
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

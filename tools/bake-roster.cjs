@@ -51,7 +51,8 @@ function actor(name, file, gator = false) {
   const base = skinPose(rig, new Map());
   const kind = gator ? 6 : 5;
   const anim = gator ? gatorAnim : humanAnim;
-  const officer = name === 'char_fat_cop' || name === 'char_skinny_cop';
+  const swat = name === 'char_swat';
+  const officer = swat || name === 'char_fat_cop' || name === 'char_skinny_cop';
   const gender = isWoman(name) ? 'female' : 'male';
   const motion = (clip, count, loop = false, drift = false) => poses(rig, anim, clip, count, loop, drift);
   const frames = gator ? [
@@ -66,17 +67,35 @@ function actor(name, file, gator = false) {
     ...motion('ml__civilian_' + gender + '__idle', 1),
   ];
   let grip = [0, 0, 0];
+  let rifleGrip;
   if (officer) {
-    const clip = anim.clips.get('wo__player__handgun9pts_front');
-    const aim = anim.pose(clip.start);
-    const drift = aim.get('Bip01-node').translation.map((v, i) => i === 2 ? 0 : v);
-    const matrices = poseMatrices(rig, aim, drift);
     const hand = rig.nodes.findIndex(node => node.name === 'r_h_weapon-node');
     if (hand < 0) throw new Error('Missing police handgun socket ' + name);
-    grip = ds(matrices[hand].slice(12, 15));
-    frames.push(skinPose(rig, aim, drift, matrices));
+    const addAim = clipName => {
+      const clip = anim.clips.get(clipName);
+      if (!clip) throw new Error('Missing aiming clip ' + clipName);
+      const aim = anim.pose(clip.start);
+      const drift = aim.get('Bip01-node').translation.map((v, i) => i === 2 ? 0 : v);
+      const matrices = poseMatrices(rig, aim, drift);
+      frames.push(skinPose(rig, aim, drift, matrices));
+      return ds(matrices[hand].slice(12, 15));
+    };
+    grip = addAim('wo__player__handgun9pts_front');
     frames.push(...motion('fo__player__car_exit_low_left', 6, false, true));
     frames.push(...motion('fo__player__idle_to_dead_01', 8, false, true));
+    if (swat) {
+      rifleGrip = addAim('wo__player__rifle9pts_front');
+      const acquire = humanAnim.clips.get('fl__player__jumpdown_idle');
+      if (!acquire) throw new Error('Missing SWAT descent animation');
+      // Keep the right-hand socket on the rope that the runtime places at 190 cm.
+      for (let i = 0; i < 8; ++i) {
+        const frame = humanAnim.pose(acquire.start + i * (acquire.end - acquire.start - 1) / 8);
+        const grip = poseMatrices(rig, frame, [0, 0, 0])[hand].slice(12, 15);
+        grip[2] -= 190;
+        frames.push(skinPose(rig, frame, grip));
+      }
+      frames.push(...motion('fo__player__jumpdown_land', 6, false, true));
+    }
   }
   if (frames.flat().some(p => p.some(v => !Number.isFinite(v) || Math.abs(v) > 950))) {
     throw new Error('Invalid skinned pose');
@@ -96,7 +115,7 @@ function actor(name, file, gator = false) {
       frames: convert([seat.map(([x, y, z]) => [x, y, z - 49])]), limit: 36, low: 28});
   }
   const extent = Math.max(...bounds(base).map(([a,b]) => Math.max(Math.abs(a), Math.abs(b))));
-  return {name, kind, parts, seat: grip, extent, female: !gator && isWoman(name)};
+  return {name, kind, parts, seat: grip, rifleGrip, extent, female: !gator && isWoman(name)};
 }
 
 function vehicle(file) {
@@ -178,12 +197,13 @@ function limitFaces(part, target) {
 
 function encodeAsset(item) {
   const tex = packTexture(assets, item.parts);
-  const header = Buffer.alloc(14);
-  header.write('RMD1');
+  const header = Buffer.alloc(item.rifleGrip ? 20 : 14);
+  header.write(item.rifleGrip ? 'RMD2' : 'RMD1');
   header[4] = item.parts.length;
   header[5] = item.parts[0].frames.length;
   item.seat.forEach((v, i) => header.writeInt16LE(Math.round(v), 6 + 2 * i));
   header.writeUInt16LE(Math.max(40, Math.ceil(item.extent)), 12);
+  if (item.rifleGrip) item.rifleGrip.forEach((v, i) => header.writeInt16LE(Math.round(v), 14 + 2 * i));
   const encodePart = part => {
     const meta = Buffer.alloc(8);
     meta[0] = part.axis;

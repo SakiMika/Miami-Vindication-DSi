@@ -41,7 +41,7 @@ async function openZip(req) {
     bytes += next.value.length;
   }
   const head = Buffer.concat(prefix, bytes);
-  if (head.readUInt32LE(0) !== 0x04034b50) throw new Problem(400, 'Chọn ZIP chứa thư mục dữ liệu game đã giải nén.');
+  if (head.readUInt32LE(0) !== 0x04034b50) throw new Problem(400, 'Chọn ZIP dữ liệu Gangstar Miami Vindication v1.0.6 cho Android.');
   return {
     size,
     stream: (async function* () {

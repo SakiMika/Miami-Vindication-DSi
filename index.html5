@@ -41,15 +41,15 @@
 <main>
   <header>
     <h1>Build ROM Miami DSi</h1>
-    <p>Chọn bộ dữ liệu của bạn và build qua GitHub Actions.</p>
+    <p>Chọn data Gangstar Miami Vindication v1.0.6 cho Android để build ROM DSi qua GitHub Actions.</p>
   </header>
   <form id="builder">
     <p class="notice" id="local-help" hidden>Để gửi dữ liệu, chạy <strong>Open-Builder.cmd</strong> trong thư mục mã nguồn. Trên macOS hoặc Linux, chạy <code>node tools/serve-builder.cjs --open</code>.</p>
     <fieldset>
-      <legend>Dữ liệu game</legend>
-      <label for="data">File ZIP</label>
+      <legend>Data Android v1.0.6</legend>
+      <label for="data">File ZIP dữ liệu</label>
       <input id="data" type="file" accept=".zip,application/zip" required aria-describedby="data-help">
-      <p class="help" id="data-help">ZIP chứa thư mục dữ liệu <code>Gangstar2</code> đã giải nén. Có thể đặt <code>campaign.json</code> cạnh <code>miami.bdae</code> để build chiến dịch riêng.</p>
+      <p class="help" id="data-help">Chọn <code>Gangstar-Miami-Vindication-Data.zip</code> hoặc ZIP thư mục <code>gameloft/games/Gangstar2/</code>. Chỉ cần data game, không cần APK.</p>
       <p class="help" id="file-size" aria-live="polite"></p>
     </fieldset>
     <fieldset>
@@ -66,8 +66,9 @@
       </div>
       <p class="help" id="token-help">Chọn token dành cho repository này, với quyền <strong>Contents</strong> và <strong>Actions</strong> ở mức <strong>Read and write</strong>. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Tạo token</a></p>
     </fieldset>
+    <p class="notice">ROM hiện tại hỗ trợ đi lại tự do trên bản đồ Miami. Cốt truyện và nhiệm vụ gốc chưa chạy trên DSi.</p>
     <div class="actions">
-      <button type="submit" id="submit">Gửi dữ liệu và build</button>
+      <button type="submit" id="submit">Build ROM đi lại tự do</button>
       <p class="help">ZIP được gửi vào bản nháp trên repository bạn chọn.</p>
     </div>
     <div class="result" hidden id="result">
@@ -124,7 +125,7 @@
         continue;
       }
       if (state.conclusion === 'success') {
-        status('Build hoàn tất. Mở Artifacts bằng tài khoản có quyền vào repository.');
+        status('Build ROM đi lại tự do hoàn tất. Mở Artifacts bằng tài khoản có quyền vào repository.');
         if (state.artifact) {
           artifactLink.href = state.artifact;
           artifactLink.hidden = false;
@@ -142,7 +143,7 @@
     if (!local) return;
     const file = data.files[0];
     if (!file || file.size >= 2 * 1024 ** 3 || !/\.zip$/i.test(file.name)) {
-      status('Chọn file ZIP nhỏ hơn 2 GiB.', true);
+      status('Chọn ZIP data Android v1.0.6 nhỏ hơn 2 GiB.', true);
       return;
     }
     const repo = byId('repo').value.trim();

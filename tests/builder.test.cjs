@@ -59,7 +59,13 @@ test('local page transfers the uploaded ZIP, dispatches Actions and returns the 
 
   const page = await fetch(base + '/index.html5');
   assert.match(page.headers.get('content-type'), /^text\/html/);
-  assert.match(await page.text(), /type="file"/);
+  const html = await page.text();
+  assert.match(html, /type="file"/);
+  assert.match(html, /Gangstar Miami Vindication v1\.0\.6 cho Android/);
+  assert.match(html, /không cần APK/);
+  assert.match(html, /Cốt truyện và nhiệm vụ gốc chưa chạy trên DSi/);
+  assert.doesNotMatch(html, /campaign\.json/);
+  assert.equal(await (await fetch(base + '/index.html')).text(), html);
   const submitted = await fetch(base + '/api/build?repo=' + repo, {
     method: 'POST', headers: {authorization: token, origin: base}, body: zip,
   });

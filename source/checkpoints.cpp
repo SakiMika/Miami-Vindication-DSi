@@ -61,20 +61,11 @@ const StreetPosition* Checkpoints::otherNearby(const StreetPosition& from) const
     return closest;
 }
 
-Checkpoints::DrawPlan Checkpoints::plan(const StreetCamera& camera, unsigned budget, unsigned objective,
-                                      const StreetPosition* marker) const {
+Checkpoints::DrawPlan Checkpoints::plan(const StreetCamera& camera, unsigned budget) const {
     DrawPlan plan;
-    if (objective && arrow.triangles <= budget && points[objective - 1].grounded &&
-        streetVisible(camera, points[objective - 1].position, 105, 4600)) {
-        plan = {1u << (objective - 1), arrow.triangles};
-    }
-    if (!objective && marker && arrow.triangles <= budget && streetVisible(camera, *marker, 105, 4600)) {
-        plan.custom = marker;
-        plan.triangles = arrow.triangles;
-    }
     for (unsigned i = 0; i < points.size(); ++i) {
         const auto& point = points[i];
-        if ((plan.mask & (1u << i)) || arrow.triangles > budget - plan.triangles || !point.grounded ||
+        if (arrow.triangles > budget - plan.triangles || !point.grounded ||
             !streetVisible(camera, point.position, 105, 4600)) continue;
         plan.mask |= 1u << i;
         plan.triangles += arrow.triangles;
@@ -82,24 +73,19 @@ Checkpoints::DrawPlan Checkpoints::plan(const StreetCamera& camera, unsigned bud
     return plan;
 }
 
-void Checkpoints::draw(const DrawPlan& plan, const City& city, unsigned frame, unsigned objective) const {
-    const auto drawArrow = [&](const StreetPosition& p, unsigned i, u16 color) {
+void Checkpoints::draw(const DrawPlan& plan, const City& city, unsigned frame) const {
+    for (unsigned i = 0; i < points.size(); ++i) {
+        if (!(plan.mask & (1u << i))) continue;
+        const auto& p = points[i].position;
         const float bob = 13 * std::sin(float((frame + 17 * i) % 96) * .06544985f);
         glPushMatrix();
         glTranslatef32(std::lround((p.x - city.renderOriginX()) * kFixed),
                        std::lround((p.height + bob) * kFixed),
                        std::lround(-(p.y - city.renderOriginY()) * kFixed));
         glRotateYi(int(((frame + 31 * i) % 210) * DEGREES_IN_CIRCLE / 210));
-        glColor(color);
+        glColor(i == selected ? RGB15(11, 31, 31) : RGB15(31, 26, 12));
         glPolyFmt(POLY_ALPHA(31) | POLY_ID(56) | POLY_CULL_NONE);
         arrow.draw();
         glPopMatrix(1);
-    };
-    for (unsigned i = 0; i < points.size(); ++i) {
-        if (!(plan.mask & (1u << i))) continue;
-        const u16 color = i + 1 == objective ? RGB15(31, 16, 28) :
-                          i == selected ? RGB15(11, 31, 31) : RGB15(31, 26, 12);
-        drawArrow(points[i].position, i, color);
     }
-    if (plan.custom) drawArrow(*plan.custom, points.size(), RGB15(31, 16, 28));
 }

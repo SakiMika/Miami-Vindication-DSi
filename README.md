@@ -2,12 +2,16 @@
 
 ## Build ROM bằng GitHub Actions
 
-1. Giải nén gói mã nguồn vào một repository GitHub **riêng tư**. Đưa cả thư mục `.github` lên nhánh mặc định và bật Actions.
+1. Giải nén gói mã nguồn vào thư mục mới rồi đưa vào một repository GitHub **riêng tư**. Đưa cả thư mục `.github` lên nhánh mặc định và bật Actions.
 2. Trên Windows, mở `Open-Builder.cmd` để trình duyệt tới `index.html5`. Trên macOS hoặc Linux, chạy `node tools/serve-builder.cjs --open`. Cần Node.js 22 trở lên. Có thể mở `index.html` để xem giao diện. Trình chạy cục bộ phụ trách gửi ZIP tới GitHub.
-3. Chọn ZIP chứa dữ liệu đã giải nén của bạn, nhập `owner/repo` và GitHub token cấp riêng cho repository đó. Token cần **Contents: Read and write** và **Actions: Read and write**. Chọn **Gửi dữ liệu và build**. Trình chạy không lưu token vào đĩa. [Tạo token có quyền theo repository](https://github.com/settings/personal-access-tokens/new)
+3. Chọn ZIP data **Gangstar Miami Vindication v1.0.6 cho Android** của bạn, nhập `owner/repo` và GitHub token cấp riêng cho repository đó. Token cần **Contents: Read and write** và **Actions: Read and write**. Chọn **Build ROM đi lại tự do**. Trình chạy không lưu token vào đĩa. [Tạo token có quyền theo repository](https://github.com/settings/personal-access-tokens/new)
 4. Theo dõi lượt build ngay trên trang hoặc ở tab Actions. Khi thành công, mở artifact **Miami-Street-View-DSi** để tải `Miami-Street-View-DSi.nds` và mã SHA-256. GitHub giữ artifact trong một ngày.
 
-File `Gangstar-Miami-Vindication-Data.zip` với cấu trúc `gameloft/games/Gangstar2/` là đầu vào phù hợp. Cũng có thể ZIP thư mục đã giải nén theo cách khác miễn các file game nằm cùng một thư mục. Trình build dùng một draft release tạm để chuyển ZIP và xóa draft khi workflow kết thúc. Nếu workflow bị hủy trước bước dọn dẹp, draft có tên `Miami DSi input …` trong mục Releases.
+Chọn `Gangstar-Miami-Vindication-Data.zip` hoặc nén thư mục data `gameloft/games/Gangstar2/` của bạn thành ZIP. Không cần APK. Trình build đối chiếu SHA-256 của `miami.bdae`, `Missions.gmap` và `allscripts_pyarray.bin` với bộ data v1.0.6 đã dùng để kiểm thử. Tên ZIP có thể khác. Trình build dùng một draft release tạm để chuyển ZIP và xóa draft khi workflow kết thúc. Nếu workflow bị hủy trước bước dọn dẹp, draft có tên `Miami DSi input …` trong mục Releases.
+
+## Phạm vi ROM
+
+Bản này hỗ trợ đi lại tự do trên bản đồ Miami. Cốt truyện, nhiệm vụ gốc và cutscene Android chưa chạy trên DSi. Các tệp kịch bản trong ZIP được dùng để xác nhận đúng bộ data.
 
 ## Chơi trên DSi
 
@@ -19,23 +23,17 @@ Danh mục có 30 mẫu ô tô và biến thể, 5 mẫu mô tô, 6 phương ti�
 
 Bản đồ đọc 44 vị trí hộp cứu thương, 16 vị trí vũ khí, 949 marker xe và 96 vùng spawn từ `nitro:/roster/spawns.bin`. Tọa độ vật phẩm và tọa độ mặt bằng, hướng của phương tiện lấy từ `collectibles.gmap` và `sidemission.gmap`. Xe đỗ, thuyền và trực thăng cần bề mặt phù hợp tại marker gốc. Số lượng phương tiện hoạt động quanh người chơi được giới hạn cho DSi. Xe đang lưu thông và NPC dùng danh sách mẫu của từng khu. Cá sấu xuất hiện trong sáu vùng đầm lầy gốc, dùng animation gốc để bơi, bò và cắn. Hai tuyến metro trong `nitro:/roster/rail.bin` dùng cùng hệ tọa độ với bản đồ. Model tải theo nhu cầu từ `nitro:/roster/models.bin`, với cache 16 mẫu và ngân sách tam giác chung cho cả cảnh.
 
-Đi bộ tới cờ hồng trên minimap để nhận **Quick Delivery** ở CP 2. Cờ chuyển tới CP 3 để lấy kiện hàng, rồi tới CP 4 để giao. Đi bộ vào vùng mũi tên tại mỗi điểm để xác nhận. Có 90 giây chơi cho mỗi chặng. Đồng hồ dừng khi mở MENU hoặc trình xem model.
-
-Minimap đánh dấu checkpoint bằng **C** và ghi số điểm hiện dùng dưới bản đồ. Hết giờ hoặc bấm **START** trong nhiệm vụ đưa nhân vật về checkpoint đã kích hoạt và đặt lại đồng hồ của chặng hiện tại. Mất hết máu đưa nhân vật tới bệnh viện Downtown. NitroFS tải khu vực hồi sinh theo cùng bộ tải ô của thành phố.
-
-ROM lưu nhiệm vụ, chặng và checkpoint vào hai tệp luân phiên `miami-campaign-a.dat` và `miami-campaign-b.dat` tại gốc SD. Khi mở lại cùng bản chiến dịch, nhân vật trở lại checkpoint đã lưu. Bản mẫu có thể nhập tiến độ Quick Delivery từ hai file `miami-mission-*.dat` cũ. Khi thấy **RAM** dưới minimap, tiến độ đang nằm trong phiên chơi hiện tại.
+Đi bộ đến mũi tên checkpoint để kích hoạt. Minimap đánh dấu checkpoint bằng **C** và ghi số điểm đang dùng dưới bản đồ. Mất hết máu đưa nhân vật tới bệnh viện Downtown. NitroFS tải khu vực hồi sinh theo cùng bộ tải ô của thành phố.
 
 Nhân vật bắt đầu với 100 máu và khẩu Beretta có 12 viên. HUD hiện số đạn trong băng và số đạn dự trữ của khẩu đang cầm, ví dụ `12/0`. Lựu đạn và Molotov hiện số món còn lại. Mỗi phát hoặc mỗi lần ném trừ một đơn vị, kể cả khi hụt. Chạm bộ đếm để nạp khi còn đạn dự trữ. Bấm **A** khi băng rỗng cũng bắt đầu nạp. Đổi vũ khí hoặc lên xe giữa chừng hủy thao tác nạp.
 
 Kho hỗ trợ Beretta, AK47, Uzi, shotgun, súng bắn tỉa, súng phun lửa, lựu đạn, Molotov và RPG. Đi bộ tới vật phẩm để nhặt. Nhặt mẫu đã sở hữu bổ sung đạn riêng của mẫu đó, với tối đa 99 đạn dự trữ hoặc 99 vật ném mỗi loại. Giữ **A** để bắn liên tục bằng AK47, Uzi hoặc súng phun lửa. Shotgun và súng phun lửa có vùng tác động hình quạt. Lựu đạn, Molotov và RPG có vật phóng di chuyển trong cảnh.
 
-Hộp cứu thương hồi tối đa 50 máu. Trên minimap, **A** là điểm vũ khí gần nhất, **+** là điểm cứu thương gần nhất và biểu tượng tim đánh dấu bệnh viện. Vật phẩm xuất hiện lại theo thời gian trong dữ liệu gốc. Khi hồi sinh ở bệnh viện, máu trở về 100, truy nã về 0 và kho vũ khí được giữ trong phiên chơi. Ngoài nhiệm vụ, **START** đặt lại kho về Beretta và đưa người chơi về điểm xuất phát.
+Hộp cứu thương hồi tối đa 50 máu. Trên minimap, **A** là điểm vũ khí gần nhất, **+** là điểm cứu thương gần nhất và biểu tượng tim đánh dấu bệnh viện. Vật phẩm xuất hiện lại theo thời gian trong dữ liệu gốc. Khi hồi sinh ở bệnh viện, máu trở về 100, truy nã về 0 và kho vũ khí được giữ trong phiên chơi. **START** đặt lại kho về Beretta và đưa người chơi về điểm xuất phát.
 
 Minimap hiển thị ảnh màu từ `minimap_map.bmp`, căn theo tọa độ bản đồ 3D và giữ hướng bắc ở phía trên. Mũi tên chỉ hướng nhân vật, vòng ngắm đánh dấu NPC đang khóa và chấm đỏ đánh dấu xe cảnh sát. Thanh máu, biểu tượng tim, số đạn, biểu tượng vũ khí, huy hiệu truy nã và khung bản đồ lấy từ atlas `huds.bmp` theo ô sprite trong `huds.bsprite`. Đường chân trời ở đầu HUD lấy từ `backgroundtex.tga`.
 
-Cờ hồng nhiệm vụ dùng module 38 từ atlas HUD gốc. Mũi tên mục tiêu dùng model và texture checkpoint gốc, với màu riêng và cùng ngân sách tam giác. Định nghĩa chiến dịch nằm trong `nitro:/missions/campaign.bin`.
-
-Cướp xe hoặc dùng vũ khí trúng NPC làm tăng mức truy nã. Có tối đa một xe truy đuổi ở mức 1, hai ở mức 2 và tăng đến năm ở mức 5. Xe tăng viện nhập cuộc khi hệ thống tìm được chỗ trống trên đường gần người chơi. Các xe dùng mạng làn, tránh xe dân sự và tránh nhau. Đến mức 5, trực thăng cảnh sát bám từ trên cao và điều chỉnh độ cao khi qua địa hình. Các xe hiện thành chấm đỏ trên minimap, còn trực thăng hiện chữ **H**. Truy nã hết sau 720 khung liên tục mất dấu. Ngoài nhiệm vụ, **START** đặt lại truy nã và kho vũ khí.
+Cướp xe hoặc dùng vũ khí trúng NPC làm tăng mức truy nã. Có tối đa một xe truy đuổi ở mức 1, hai ở mức 2 và tăng đến năm ở mức 5. Xe tăng viện nhập cuộc khi hệ thống tìm được chỗ trống trên đường gần người chơi. Các xe dùng mạng làn, tránh xe dân sự và tránh nhau. Đến mức 5, trực thăng cảnh sát bám từ trên cao và điều chỉnh độ cao khi qua địa hình. Các xe hiện thành chấm đỏ trên minimap, còn trực thăng hiện chữ **H**. Truy nã hết sau 720 khung liên tục mất dấu.
 
 Xe tuần tra dùng model và texture gốc từ `models/police.bin`. Từ 4 sao, SWAT tăng viện bằng SUV `car_suv_cop` với model và texture gốc trong `roster/models.bin`. Đội tuần tra đã vào cuộc giữ xe và vũ khí đang dùng. Trực thăng dùng mẫu `heli_police` trong cùng kho model và quay cánh quạt theo chuyển động.
 
@@ -106,21 +104,9 @@ Mỗi mũi tên checkpoint dùng mesh biểu tượng 38 tam giác từ `checkpo
 
 Xe cảnh sát dùng thân xe, bánh và điểm đặt bánh từ `car_police_rich_lo.bdae`. Texture thân và bánh lấy từ hai atlas gốc `car_texture_d.tga` và `car_poor_texture_d.tga`. Xe dùng 305 tam giác ở gần và 158 tam giác ở xa. Cả hai mức đều tính vào ngân sách vẽ chung.
 
-## Soạn nội dung nhiệm vụ
-
-`missions/campaign.json` có ba nhiệm vụ mẫu nối tiếp nhau. Để thay chiến dịch theo từng bản build, đặt `campaign.json` cạnh `miami.bdae` trong ZIP. Công cụ đọc trường `version: 1`, danh sách `missions` theo thứ tự và đóng gói tối đa 512 nhiệm vụ hoặc 4.096 chặng.
-
-- Mỗi nhiệm vụ có `id` riêng, `title`, `start` và mảng `objectives`.
-- `reach` yêu cầu tới `target`. Dùng `travel` để yêu cầu đi bộ hoặc dùng loại xe cụ thể.
-- `board` chờ người chơi lên phương tiện trong `travel`. Có thể giới hạn vị trí lên xe bằng `target`.
-- `evade` chờ người chơi đạt `minimumWanted` rồi thoát truy nã.
-- `start` và `target` nhận `{"checkpoint": 2}` hoặc tọa độ nội bộ bằng centimet, ví dụ `{"x": 5320, "y": -2670, "height": 0, "radius": 250}`. Các checkpoint mẫu có số 1–7.
-- `travel` nhận `any`, `foot`, `taxi`, `bike`, `boat` hoặc `helicopter`. `seconds: 0` cho phép chơi chặng không giới hạn thời gian. Tên và gợi ý trong game dùng ký tự ASCII để vừa font HUD.
-- Các kịch bản `.pyarray` và cutscene của game gốc cần trình thông dịch riêng. Bản hiện tại chạy chiến dịch JSON.
-
 ## Build cục bộ
 
-Cần devkitPro với nhóm công cụ `nds-dev`, GNU Make 4.3 trở lên, Node.js 22 và Python 3. Chạy từ thư mục mã nguồn trong shell devkitPro.
+Cần devkitPro với nhóm công cụ `nds-dev`, GNU Make 4.3 trở lên, Node.js 22 và Python 3.11 trở lên. Chạy từ thư mục mã nguồn trong shell devkitPro.
 
 ```sh
 python tools/unpack-data.py /duong-dan/Gangstar-Miami-Vindication-Data.zip data
@@ -128,6 +114,6 @@ node tools/prepare-assets.cjs data
 make CITY_ASSETS=data
 ```
 
-Nếu ZIP có `campaign.json` cạnh bản đồ, dùng `make CITY_ASSETS=data MISSION_DATA=data/campaign.json`. ROM cục bộ có tên `miami-dsi.nds`. Các file nguồn của map, model và texture được lấy từ data người dùng cấp khi build.
+ROM cục bộ có tên `miami-dsi.nds`. Trình build lấy bản đồ, model và texture từ data bạn cấp.
 
-Có thể thử luồng gửi dữ liệu tới GitHub với API mô phỏng qua `node --test tests/builder.test.cjs`. [GitHub workflow dispatch](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) · [GitHub release assets](https://docs.github.com/en/rest/releases/assets) · [devkitPro Docker](https://hub.docker.com/r/devkitpro/devkitarm/tags)
+Chạy `python -m unittest discover -s tests` để kiểm tra bộ đọc ZIP. Chạy `node --test tests/builder.test.cjs` để kiểm tra luồng gửi dữ liệu với API GitHub mô phỏng. [GitHub workflow dispatch](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) · [GitHub release assets](https://docs.github.com/en/rest/releases/assets) · [devkitPro Docker](https://hub.docker.com/r/devkitpro/devkitarm/tags)

@@ -51,7 +51,7 @@ function weaponSprite(id, label) {
 
 // Records follow TouchHud::Art. The source module IDs come from huds.bsprite.
 fs.writeFileSync(output, Buffer.concat([
-  Buffer.from('MHS4'),
+  Buffer.from('MHS5'),
   moduleSprite(118, 'fists', 46, 42),
   moduleSprite(119, 'pistol', 49, 41),
   moduleSprite(32, 'wanted shield', 10, 8),
@@ -65,7 +65,6 @@ fs.writeFileSync(output, Buffer.concat([
     'ammo digit ' + digit, digit === 1 ? 6 : 8, 11)),
   moduleSprite(63, 'ammo slash', 6, 11),
   moduleSprite(111, 'empty ammo digit', 8, 11),
-  moduleSprite(38, 'mission flag', 11, 12),
   weaponSprite(121, 'AK47'),
   weaponSprite(120, 'Uzi'),
   weaponSprite(124, 'shotgun'),

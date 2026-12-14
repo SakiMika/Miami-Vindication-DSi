@@ -1,5 +1,5 @@
-name: Build Nintendo DSi ROM
-run-name: "Miami DSi · ${{ inputs.build_id }}"
+name: Build Nintendo DSi Free Roam ROM
+run-name: "Miami DSi Free Roam · ${{ inputs.build_id }}"
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       release_id:
-        description: Draft release containing the user data ZIP
+        description: Draft release containing the Android v1.0.6 data ZIP
         required: true
         type: string
 
@@ -43,7 +43,7 @@ jobs:
           node-version: '22'
           package-manager-cache: false
 
-      - name: Fetch and validate user data
+      - name: Fetch and validate Android v1.0.6 data
         id: data
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,13 +78,11 @@ jobs:
             "$TOOLCHAIN_IMAGE" -euc '
               export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitARM/bin:/usr/local/bin:$PATH"
               node tools/prepare-assets.cjs /data
-              campaign=/src/missions/campaign.json
-              if [ -f /data/campaign.json ]; then campaign=/data/campaign.json; fi
-              make -j2 CITY_ASSETS=/data MISSION_DATA="$campaign"
+              make -j2 CITY_ASSETS=/data
               mkdir -p dist
               cp miami-dsi.nds dist/Miami-Street-View-DSi.nds
               ndstool -x dist/Miami-Street-View-DSi.nds -d /tmp/nitro-check
-              cmp /tmp/nitro-check/missions/campaign.bin nitrofiles/missions/campaign.bin
+              test ! -e /tmp/nitro-check/missions
               test -s /tmp/nitro-check/city/world.idx
               test -s /tmp/nitro-check/roster/models.bin
               cd dist

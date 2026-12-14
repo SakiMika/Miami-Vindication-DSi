@@ -90,7 +90,7 @@ bool TouchHud::loadArt() {
     File file(std::fopen("nitro:/hud/skin.bin", "rb"), std::fclose);
     char magic[4]{};
     if (!file || std::fread(magic, 1, sizeof(magic), file.get()) != sizeof(magic) ||
-        std::memcmp(magic, "MHS4", 4)) return false;
+        std::memcmp(magic, "MHS5", 4)) return false;
     for (auto& image : art) {
         u16 dimensions[2];
         if (std::fread(dimensions, sizeof(u16), 2, file.get()) != 2 ||
@@ -196,12 +196,7 @@ void TouchHud::playerArrow(int x, int y, float yaw) {
 void TouchHud::minimap(const City& city, const HudState& state) {
     rectangle(10, 38, 132, 134, kPanel);
     rectangle(10, 38, 2, 134, kEdge);
-    text(15, 42, "QUICK DELIVERY", kWhite);
-    if (state.missionSeconds) {
-        char clock[8];
-        std::snprintf(clock, sizeof(clock), "%uS", std::min(900u, state.missionSeconds));
-        text(state.missionSeconds >= 100 ? 104 : 108, 42, clock, state.missionSeconds <= 10 ? kGold : kMint);
-    }
+    text(15, 42, "MIAMI", kWhite);
     text(130, 42, "N", kMuted);
     const auto& p = city.player();
     const int centerX = int(std::floor((p.x - west) / step));
@@ -259,17 +254,11 @@ void TouchHud::minimap(const City& city, const HudState& state) {
     }
     dot(state.target, true);
     playerArrow(x, y, p.yaw);
-    if (state.objective) {
-        const float dx = (state.objective->x - p.x) / step, dy = (p.y - state.objective->y) / step;
-        const float scale = std::max({1.0f, std::abs(dx) / (kMapW / 2 - 10), std::abs(dy) / (kMapH / 2 - 10)});
-        drawArt(Art::MissionFlag, x + std::lround(dx / scale) - 5, y + std::lround(dy / scale) - 7);
-    }
     mapFrame();
     char area[20];
     std::snprintf(area, sizeof(area), "AREA %02u-%02u", 1 + city.sectorNumber() % city.sectorColumns(),
                   1 + city.sectorNumber() / city.sectorColumns());
     text(15, 165, area, kMuted);
-    if (!state.missionSaveAvailable) text(79, 165, "RAM", kGold);
     char checkpointLabel[16];
     std::snprintf(checkpointLabel, sizeof(checkpointLabel), "CP %u", state.checkpointNumber);
     text(104, 165, checkpointLabel, kMint);

@@ -18,7 +18,6 @@ struct HudState {
     const StreetPosition* hospital = nullptr;
     const StreetPosition* checkpoint = nullptr;
     const StreetPosition* nextCheckpoint = nullptr;
-    const StreetPosition* objective = nullptr;
     const char* status = "";
     const char* prompt = "";
     const char* catalogName = "";
@@ -27,8 +26,6 @@ struct HudState {
     unsigned wanted = 0, submitted = 0;
     unsigned health = kFullHealth, ammo = 0, reserve = 0;
     unsigned checkpointNumber = 1;
-    unsigned missionSeconds = 0;
-    bool missionSaveAvailable = true;
     bool reloading = false;
     int polygons = 0;
 };
@@ -45,7 +42,7 @@ private:
     enum class Art {
         Fists, Pistol, Shield, Arrow, Frame, Target, Skyline, Heart, HealthBar,
         Ammo0, Ammo1, Ammo2, Ammo3, Ammo4, Ammo5, Ammo6, Ammo7, Ammo8, Ammo9,
-        AmmoSlash, EmptyAmmo, MissionFlag, AK47, Uzi, Shotgun, Sniper, Flame, Grenade, Molotov, RPG, Count
+        AmmoSlash, EmptyAmmo, AK47, Uzi, Shotgun, Sniper, Flame, Grenade, Molotov, RPG, Count
     };
     struct Sprite {
         int width = 0, height = 0;

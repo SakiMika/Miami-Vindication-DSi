@@ -9,23 +9,21 @@ public:
 
     struct DrawPlan {
         unsigned mask = 0, triangles = 0;
-        const StreetPosition* custom = nullptr;
     };
 
     bool load();
     void reset(const StreetPosition& start);
     void useStart() { selected = 0; }
-    void select(unsigned number) { if (number && number <= points.size()) selected = number - 1; }
     bool update(const City& city, bool onFoot);
-    bool reached(const City& city, unsigned number) const;
     const StreetPosition& current() const { return points[selected].position; }
-    const StreetPosition& position(unsigned number) const { return points[number - 1].position; }
     unsigned number() const { return selected + 1; }
     const StreetPosition* otherNearby(const StreetPosition& from) const;
-    DrawPlan plan(const StreetCamera& camera, unsigned budget, unsigned objective, const StreetPosition* marker) const;
-    void draw(const DrawPlan& plan, const City& city, unsigned frame, unsigned objective) const;
+    DrawPlan plan(const StreetCamera& camera, unsigned budget) const;
+    void draw(const DrawPlan& plan, const City& city, unsigned frame) const;
 
 private:
+    bool reached(const City& city, unsigned number) const;
+
     struct Point {
         StreetPosition position;
         bool grounded = false;

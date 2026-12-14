@@ -16,7 +16,6 @@
 #include "helicopter.hpp"
 #include "hospital.hpp"
 #include "hud.hpp"
-#include "mission.hpp"
 #include "metro.hpp"
 #include "motorcycle.hpp"
 #include "pickups.hpp"
@@ -44,16 +43,15 @@ static_assert(Traffic::kCars + Pursuit::kMaxLevel + Roadblocks::kMax * Roadblock
 constexpr unsigned kMarkerFaces = 2;
 constexpr unsigned kWakeFaces = 8;
 
-using Travel = DeliveryMission::Travel;
+enum class Travel { Foot, Car, Bike, Boat, Helicopter };
 enum class Respawn { Idle, Loading, Unavailable };
-enum class ArrivalCause { Death, Retry, Restore };
 
 Travel travelMode(const Traffic& traffic, const Boat& boat, const Helicopter& helicopter,
                   const Motorcycle& motorcycle) {
     if (helicopter.occupied()) return Travel::Helicopter;
     if (boat.occupied()) return Travel::Boat;
     if (motorcycle.occupied()) return Travel::Bike;
-    if (traffic.driving()) return Travel::Taxi;
+    if (traffic.driving()) return Travel::Car;
     return Travel::Foot;
 }
 
@@ -236,7 +234,6 @@ int main(int argc, char** argv) {
     Metro metro;
     static Pickups pickups;
     static Checkpoints checkpoints;
-    static DeliveryMission mission;
     static TouchHud hud;
     const bool mounted = mountRom(argc, argv);
     const bool cityReady = mounted && city.loadTextures(Traffic::kTextureBytes +
@@ -258,8 +255,7 @@ int main(int argc, char** argv) {
     const bool pursuitReady = motorcycleReady && pursuit.load(roads, roster, pickups);
     const bool pickupsReady = pursuitReady && pickups.load(spawns);
     const bool checkpointsReady = pickupsReady && checkpoints.load();
-    const bool missionReady = checkpointsReady && mission.load();
-    const bool hudReady = missionReady && hud.load();
+    const bool hudReady = checkpointsReady && hud.load();
     if (trafficReady) traffic.reset(city);
     if (checkpointsReady) checkpoints.reset(city.player());
 #ifdef CITY_VERIFY
@@ -267,7 +263,7 @@ int main(int argc, char** argv) {
                                        !hospitalReady ? 26 : !spawnReady ? 24 : !weaponsReady ? 25 : !avatarReady ? 12 :
                                        !trafficReady ? 13 : !boatReady ? 14 : !helicopterReady ? 15 :
                                        !motorcycleReady ? 16 : !pursuitReady ? 17 : !pickupsReady ? 19 :
-                                       !checkpointsReady ? 20 : !missionReady ? 22 : 18);
+                                       !checkpointsReady ? 20 : 18);
     city_verify[3] = city.sourceTriangles();
     city_verify[4] = city.textureCount();
     city_verify[10] = avatar.triangleCount();
@@ -291,8 +287,7 @@ int main(int argc, char** argv) {
                 !motorcycleReady ? "Could not load the motorcycle." :
                 !pursuitReady ? "Could not load police units." :
                 !pickupsReady ? "Could not load the medkit." :
-                !checkpointsReady ? "Could not load the checkpoint." :
-                !missionReady ? "Could not load the mission." : "Could not load HUD assets.");
+                !checkpointsReady ? "Could not load the checkpoint." : "Could not load HUD assets.");
         while (pmMainLoop()) swiWaitForVBlank();
         return 1;
     }
@@ -306,8 +301,6 @@ int main(int argc, char** argv) {
     unsigned messageUntil = 0;
     char message[40]{};
     Respawn respawn = Respawn::Idle;
-    ArrivalCause arrivalCause = ArrivalCause::Death;
-    bool missionTimedOut = false;
     unsigned respawnDelay = 0;
     HudState display;
     display.pursuit = &pursuit;
@@ -339,12 +332,6 @@ int main(int argc, char** argv) {
 #ifdef HELI_CRASH_VERIFY
     unsigned sawAircraft = 0, firstImpact = 0;
     float previousCrashHeight = 0;
-#endif
-    const unsigned restoredCheckpoint = mission.restoreProgress();
-#ifdef CAMPAIGN_VERIFY
-    city_verify[364] = restoredCheckpoint;
-    city_verify[365] = static_cast<unsigned>(mission.progress());
-    city_verify[366] = mission.saveAvailable();
 #endif
 #ifdef SPAWNS_VERIFY
     city_verify[336] = spawns.pickups().size();
@@ -384,22 +371,6 @@ int main(int argc, char** argv) {
     StreetPosition catalogCarStart{};
     city_verify[310] = roster.size();
 #endif
-#ifdef MISSION_VERIFY
-    using MissionStage = DeliveryMission::Stage;
-    const auto bootMission = mission.progress();
-    unsigned pickupWaypoint = 0, dropoffWaypoint = 0;
-    constexpr StreetPosition pickupRoute[]{{3500, -2020}, {3680, -1840}, {5320, -2670}};
-    constexpr StreetPosition dropoffRoute[]{{5610, -2200}, {6800, -2220}, {7400, -2530}, {9000, -2560}, {10200, -2750}};
-    city_verify[280] = static_cast<unsigned>(bootMission);
-    city_verify[281] = restoredCheckpoint;
-    city_verify[282] = mission.saveAvailable();
-#endif
-    if (restoredCheckpoint != 1) {
-        checkpoints.select(restoredCheckpoint);
-        city.setWaterPlayer(checkpoints.current(), false);
-        arrivalCause = ArrivalCause::Restore;
-        respawn = Respawn::Loading;
-    }
 #ifdef LANES_VERIFY
     constexpr Roads::Id testRoute[]{1926, 1992, 1994, 1996, 2041, 2044, 2079, 2081, 2143, 2146, 2198, 2203, 2205};
     constexpr Roads::Id testWest = 1994, testSouth = 2045, testExit = 1996;
@@ -427,15 +398,11 @@ int main(int argc, char** argv) {
     unsigned fleetRouteStep = 0, fleetStartCrossings = 0, initialAirDispatches = 0;
     StreetPosition previousAir;
 #endif
-    const auto updateMissionHud = [&] {
+    const auto updateCheckpointHud = [&] {
         display.checkpoint = &checkpoints.current();
         display.checkpointNumber = checkpoints.number();
-        display.objective = mission.marker(checkpoints);
-        display.missionSeconds = mission.secondsLeft();
-        display.missionSaveAvailable = mission.saveAvailable();
     };
-    updateMissionHud();
-    display.prompt = respawn == Respawn::Loading ? "LOADING SAVED CHECKPOINT" : mission.hint();
+    updateCheckpointHud();
     const auto safeArrival = [&](const StreetPosition& destination, StreetPosition& safe) {
         constexpr float offsets[][2]{{0, 0}, {-190, 0}, {190, 0}, {0, 230}, {0, -230},
                                       {-200, 240}, {200, 240}, {-200, -240}, {200, -240}};
@@ -456,26 +423,7 @@ int main(int argc, char** argv) {
         if (pressed & KEY_TOUCH) touchRead(&touch);
 #ifdef CITY_VERIFY
 #if defined(HUD_VERIFY)
-#if defined(CAMPAIGN_VERIFY)
-        const auto moveToCheckpoint = [&](unsigned cp) {
-            const auto point = checkpoints.position(cp);
-            if (!city.testStart(point.x, point.y, point.height, point.yaw)) return false;
-            facing = city.player().yaw;
-            traffic.clearTarget();
-            return true;
-        };
-        if (frame == 3) city_verify[368] = moveToCheckpoint(2);
-        if (frame == 40) city_verify[369] = moveToCheckpoint(3);
-        if (frame == 80) city_verify[370] = moveToCheckpoint(4);
-        if (frame == 125) city_verify[371] = moveToCheckpoint(2);
-        if (frame == 130 && mission.active()) mission.expireForTest();
-        if (frame == 205) city_verify[372] = moveToCheckpoint(4);
-        if (frame == 240) city_verify[373] = moveToCheckpoint(3);
-        if (frame == 280) city_verify[374] = moveToCheckpoint(4);
-        if (frame == 295) pursuit.report(city.player());
-        if (frame == 310) pursuit.reset();
-        if (frame == 350) city_verify[375] = moveToCheckpoint(2);
-#elif defined(HELI_CRASH_VERIFY)
+#if defined(HELI_CRASH_VERIFY)
         if (frame == 1) {
             const auto p = roads.point(2002, 785);
             city_verify[336] = city.testStart(p.x, p.y, p.height, p.yaw);
@@ -1076,39 +1024,6 @@ int main(int argc, char** argv) {
             const bool person = traffic.placePerson(city, roster.pick(Roster::Kind::Person, 0));
             city_verify[335] = car && person && alligator.spawn(city, spawns);
         }
-#elif defined(MISSION_VERIFY)
-        if (respawn == Respawn::Idle && display.health) {
-            const auto stage = mission.progress();
-            const auto& player = city.player();
-            const StreetPosition* goal = nullptr;
-            if (stage == MissionStage::Offer) goal = &checkpoints.position(mission.objective());
-            if (bootMission == MissionStage::Offer && stage == MissionStage::Pickup) {
-                if (!city_verify[284] && streetDistanceSquared(player, checkpoints.current()) > 1400 * 1400) {
-                    mission.expireForTest();
-                    city_verify[284] = frame;
-                    pickupWaypoint = 0;
-                }
-                if (pickupWaypoint + 1 < std::size(pickupRoute) &&
-                    streetDistanceSquared(player, pickupRoute[pickupWaypoint]) < 70 * 70) ++pickupWaypoint;
-                goal = &pickupRoute[pickupWaypoint];
-            }
-            if (bootMission == MissionStage::Dropoff && stage == MissionStage::Dropoff) {
-                if (!city_verify[287] && streetDistanceSquared(player, checkpoints.current()) > 1400 * 1400) {
-                    display.health = 0;
-                    city_verify[287] = frame;
-                    dropoffWaypoint = 0;
-                }
-                if (dropoffWaypoint + 1 < std::size(dropoffRoute) &&
-                    streetDistanceSquared(player, dropoffRoute[dropoffWaypoint]) < 70 * 70) ++dropoffWaypoint;
-                goal = &dropoffRoute[dropoffWaypoint];
-            }
-            if (goal) {
-                auto heading = player;
-                heading.yaw = std::atan2(goal->x - player.x, goal->y - player.y);
-                city.setPlayer(heading);
-                held = KEY_UP | KEY_B;
-            }
-        }
 #elif defined(LANES_VERIFY)
         if (frame == 271) {
             touch.px = 196;
@@ -1411,25 +1326,17 @@ int main(int argc, char** argv) {
             continue;
         }
         const bool resetUnavailable = respawn == Respawn::Unavailable && (pressed & KEY_START);
-        const bool dead = !display.health;
-        const bool retry = mission.active() && (missionTimedOut || (pressed & KEY_START));
-        if (!inspection && !resetUnavailable &&
-            (respawn != Respawn::Idle || retry || dead)) {
+        if (!inspection && !resetUnavailable && (respawn != Respawn::Idle || !display.health)) {
             if (respawn == Respawn::Idle) {
-                arrivalCause = dead ? ArrivalCause::Death : ArrivalCause::Retry;
-                display.prompt = dead ? "RESPAWNING AT DOWNTOWN HOSPITAL" :
-                    missionTimedOut ? "TIME UP  LOADING CHECKPOINT" : "RETRYING FROM CHECKPOINT";
-                missionTimedOut = false;
+                display.prompt = "RESPAWNING AT DOWNTOWN HOSPITAL";
                 traffic.parkControlled(true);
                 if (motorcycle.occupied()) motorcycle.park();
                 if (boat.occupied()) boat.abandon();
                 if (helicopter.occupied()) helicopter.abandon();
                 traffic.clearTarget();
-                city.setWaterPlayer(dead ? hospital.arrival() : checkpoints.current(), false);
-                if (dead) {
-                    pursuit.reset();
-                    display.wanted = 0;
-                }
+                city.setWaterPlayer(hospital.arrival(), false);
+                pursuit.reset();
+                display.wanted = 0;
                 action = {};
                 recoil = fireWait = 0;
                 projectile.reset();
@@ -1444,43 +1351,20 @@ int main(int argc, char** argv) {
                 if (respawnDelay) --respawnDelay;
                 if (arrival == City::Arrival::Ready && !respawnDelay) {
                     StreetPosition spawn;
-                    const bool hospitalArrival = arrivalCause == ArrivalCause::Death;
-                    const auto& destination = hospitalArrival ? hospital.arrival() : checkpoints.current();
-                    if (safeArrival(destination, spawn) || (hospitalArrival && safeArrival(hospital.fallback(), spawn))) {
+                    if (safeArrival(hospital.arrival(), spawn) || safeArrival(hospital.fallback(), spawn)) {
                         city.setWaterPlayer(spawn, false);
                         avatar.reset();
                         facing = spawn.yaw;
                         display.health = HudState::kFullHealth;
                         respawn = Respawn::Idle;
-                        if (hospitalArrival && mission.active()) {
-                            mission.retryLeg();
-                            mission.saveProgress(checkpoints.number());
-                        }
 #ifdef COP_VERIFY
-                        if (hospitalArrival) {
-                            city_verify[341] = frame;
-                            city_verify[342] = display.health == HudState::kFullHealth && city.collisionReady(spawn) &&
-                                               streetDistanceSquared(spawn, hospital.arrival()) < 300 * 300;
-                            city_verify[343] = !pursuit.level() && !pursuit.cruiser() && !pursuit.aircraft();
-                            city_verify[344] = weapons.rounds() == 11 && weapons.equipped() == Weapon::Pistol;
-                        }
+                        city_verify[341] = frame;
+                        city_verify[342] = display.health == HudState::kFullHealth && city.collisionReady(spawn) &&
+                                           streetDistanceSquared(spawn, hospital.arrival()) < 300 * 300;
+                        city_verify[343] = !pursuit.level() && !pursuit.cruiser() && !pursuit.aircraft();
+                        city_verify[344] = weapons.rounds() == 11 && weapons.equipped() == Weapon::Pistol;
 #endif
-                        if (arrivalCause == ArrivalCause::Retry) {
-                            mission.retryLeg();
-                            mission.saveProgress(checkpoints.number());
-#ifdef MISSION_VERIFY
-                            if (mission.progress() == MissionStage::Pickup && checkpoints.number() == 2 &&
-                                city_verify[284] && mission.secondsLeft() == 90) city_verify[285] = frame;
-                            if (mission.progress() == MissionStage::Dropoff && checkpoints.number() == 3 &&
-                                city_verify[287] && mission.secondsLeft() == 90) city_verify[288] = frame;
-#endif
-                        }
-#ifdef MISSION_VERIFY
-                        if (arrivalCause == ArrivalCause::Restore) city_verify[295] = checkpoints.number();
-#endif
-                        const char* arrivalText = arrivalCause == ArrivalCause::Restore ? "SAVE LOADED AT CP %u" :
-                            arrivalCause == ArrivalCause::Retry ? "MISSION RETRY AT CP %u" : "DOWNTOWN HOSPITAL";
-                        std::snprintf(message, sizeof(message), arrivalText, checkpoints.number());
+                        std::snprintf(message, sizeof(message), "DOWNTOWN HOSPITAL");
                         messageUntil = frame + 120;
                         held = pressed = 0;
                         tappedReload = false;
@@ -1490,19 +1374,14 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (arrival == City::Arrival::Unavailable) {
-                    if (arrivalCause == ArrivalCause::Death || checkpoints.number() == 1) {
-                        respawn = Respawn::Unavailable;
-                    } else {
-                        checkpoints.useStart();
-                        city.setWaterPlayer(checkpoints.current(), false);
-                    }
+                    respawn = Respawn::Unavailable;
                     hudChanged = true;
                 }
             }
             if (respawn != Respawn::Idle) {
-                updateMissionHud();
+                updateCheckpointHud();
                 if (respawn == Respawn::Unavailable) display.prompt = "RESPAWN FAILED  START RESET";
-                else if (arrivalCause == ArrivalCause::Death) display.prompt = "RESPAWNING AT DOWNTOWN HOSPITAL";
+                else display.prompt = "RESPAWNING AT DOWNTOWN HOSPITAL";
                 std::snprintf(status, sizeof(status), "%s",
                               respawn == Respawn::Unavailable ? "UNAVAILABLE" : "ARRIVING");
                 swiWaitForVBlank();
@@ -1604,11 +1483,6 @@ int main(int argc, char** argv) {
                 projectile.reset();
                 display.health = HudState::kFullHealth;
                 respawn = Respawn::Idle;
-                missionTimedOut = false;
-                if (mission.active()) {
-                    mission.retryLeg();
-                    mission.saveProgress(checkpoints.number());
-                }
                 messageUntil = 0;
                 facing = city.player().yaw;
             }
@@ -1824,42 +1698,6 @@ int main(int argc, char** argv) {
                 messageUntil = frame + 120;
                 hudChanged = true;
             }
-            const auto travel = travelMode(traffic, boat, helicopter, motorcycle);
-            const auto event = display.health ? mission.update(city, checkpoints, travel, groundedOnFoot, pursuit.level()) :
-                                                DeliveryMission::Event::None;
-            missionTimedOut = event == DeliveryMission::Event::TimedOut;
-#ifdef CAMPAIGN_VERIFY
-            if (event == DeliveryMission::Event::Accepted) ++city_verify[376];
-            if (event == DeliveryMission::Event::PickedUp) ++city_verify[377];
-            if (event == DeliveryMission::Event::Delivered) ++city_verify[378];
-            if (missionTimedOut) ++city_verify[379];
-            if (frame > 155 && frame < 205 && mission.progress() == DeliveryMission::Stage::Pickup &&
-                mission.secondsLeft() > 0 && checkpoints.number() == 2) city_verify[380] = 1;
-            if (mission.progress() == DeliveryMission::Stage::Complete) city_verify[381] = 1;
-            city_verify[382] = mission.saveAvailable();
-            if (frame == 311) city_verify[383] = !pursuit.level() && mission.objective() == 2;
-#endif
-            const char* deliveryMessage = event == DeliveryMission::Event::Accepted ? mission.title() :
-                event == DeliveryMission::Event::PickedUp ? mission.hint() :
-                event == DeliveryMission::Event::Delivered ? "MISSION COMPLETE" : nullptr;
-            if (deliveryMessage || (checkpointChanged && mission.active())) mission.saveProgress(checkpoints.number());
-            if (deliveryMessage) {
-                std::snprintf(message, sizeof(message), "%s", deliveryMessage);
-                messageUntil = frame + 110;
-                hudChanged = true;
-            }
-#ifdef MISSION_VERIFY
-            if (event == DeliveryMission::Event::Accepted) city_verify[283] = frame;
-            if (event == DeliveryMission::Event::PickedUp) city_verify[286] = frame;
-            if (event == DeliveryMission::Event::Delivered) city_verify[289] = frame;
-            city_verify[290] = mission.objective();
-            city_verify[291] = checkpoints.number();
-            city_verify[292] = std::lround(city.player().x);
-            city_verify[293] = std::lround(city.player().y);
-            city_verify[294] = mission.secondsLeft();
-            city_verify[296] = mission.saveAvailable();
-            city_verify[297] = static_cast<unsigned>(mission.progress());
-#endif
             traffic.update(city);
             locked = traffic.target(city.player());
             const bool aerial = piloting && !helicopter.landed();
@@ -2165,8 +2003,7 @@ int main(int argc, char** argv) {
             const unsigned propRoomWithProjectile = wildlifeRoom - gatorFaces - trainFaces;
             const unsigned projectileFaces = projectile.prepare(roster, camera, propRoomWithProjectile);
             const unsigned propRoom = propRoomWithProjectile - projectileFaces;
-            checkpointDraw = checkpoints.plan(camera, std::min(76u, propRoom), mission.objective(),
-                                              mission.marker(checkpoints));
+            checkpointDraw = checkpoints.plan(camera, std::min(76u, propRoom));
             pickupDraw = pickups.plan(roster, camera,
                                       std::min(kPickupBudget - dropsDraw.triangles, propRoom - checkpointDraw.triangles),
                                       false);
@@ -2194,7 +2031,7 @@ int main(int argc, char** argv) {
             if (boatFaces) boat.draw(city.renderOriginX(), city.renderOriginY(), frame);
             if (helicopterFaces) helicopter.draw(city.renderOriginX(), city.renderOriginY());
             if (bikeFaces) motorcycle.draw(city.renderOriginX(), city.renderOriginY());
-            checkpoints.draw(checkpointDraw, city, frame, mission.objective());
+            checkpoints.draw(checkpointDraw, city, frame);
             pickups.draw(pickupDraw, city, frame);
             pickups.draw(dropsDraw, city, frame);
             if (boatWake) {
@@ -2862,14 +2699,12 @@ int main(int argc, char** argv) {
             display.target = locked;
             display.ammoPickup = pickups.nearest(Pickups::Ammo, city.player());
             display.healthPickup = pickups.nearest(Pickups::Health, city.player());
-            updateMissionHud();
+            updateCheckpointHud();
             display.nextCheckpoint = checkpoints.otherNearby(city.player());
             display.reloading = isReload(action.motion);
             display.wanted = pursuit.level();
             const auto travel = travelMode(traffic, boat, helicopter, motorcycle);
             switch (travel) {
-                case Travel::Any:
-                    break;
                 case Travel::Helicopter:
                     std::snprintf(status, sizeof(status), "HELI %d M", helicopter.altitudeMeters());
                     display.prompt = "B UP / Y DOWN";
@@ -2883,7 +2718,7 @@ int main(int argc, char** argv) {
                     display.prompt = motorcycle.burning() ? "BIKE ON FIRE  X LEAVE" :
                                      motorcycle.health() ? "X LEAVE MOTORCYCLE" : "BIKE DISABLED  X DISMOUNT";
                     break;
-                case Travel::Taxi:
+                case Travel::Car:
                     std::snprintf(status, sizeof(status), "CAR %dK %u%%", traffic.speedKmh(), traffic.vehicleHealth());
                     display.prompt = traffic.vehicleBurning() ? "CAR ON FIRE  X LEAVE" :
                                      traffic.vehicleHealth() ? "X LEAVE CAR" : "CAR DISABLED  X LEAVE";
@@ -2901,7 +2736,6 @@ int main(int argc, char** argv) {
                         (boat.inReach(city.player()) ? "X BOARD SPEEDBOAT" : "HOLD B TO SWIM FASTER") :
                         helicopter.inReach(city.player()) ? "X BOARD HELICOPTER" :
                         motorcycle.inReach(city.player()) ? "X TAKE DIRT BIKE" : traffic.prompt(city.player());
-                    if (!*display.prompt) display.prompt = mission.hint();
                     if (!city.swimming() && display.weapon != Weapon::Fists && !display.ammo) {
                         display.prompt = weapons.canReload() ? "A OR TAP AMMO TO RELOAD" : "OUT OF AMMO  FIND SUPPLIES";
                     }
@@ -2933,11 +2767,6 @@ int main(int argc, char** argv) {
 #elif defined(WEAPONS_VERIFY)
         if (frame == 34 || frame == 61) {
             auto& pixels = hud_verify_pixels[frame == 34 ? 0 : 1];
-#elif defined(MISSION_VERIFY)
-        if ((city_verify[283] && frame == unsigned(city_verify[283])) ||
-            (city_verify[286] && frame == unsigned(city_verify[286])) ||
-            (city_verify[289] && frame == unsigned(city_verify[289]))) {
-            auto& pixels = hud_verify_pixels[frame == unsigned(city_verify[283]) ? 0 : 1];
 #elif defined(LANES_VERIFY)
         if (frame == 267 || frame == 920) {
             auto& pixels = hud_verify_pixels[frame == 267 ? 0 : 1];

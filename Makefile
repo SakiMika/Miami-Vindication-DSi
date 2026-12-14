@@ -10,9 +10,8 @@ BUILD := build
 CITY_ASSETS ?= city-assets
 CITY_MAP ?= city-assets/miami.bdae
 CITY_LOD ?= city-assets/miami_lod.bdae
-MISSION_DATA ?= missions/campaign.json
 GAME_TITLE := Miami Street View
-GAME_SUBTITLE1 := Custom mission campaigns
+GAME_SUBTITLE1 := Free roam
 GAME_SUBTITLE2 := NitroFS streaming and LOD
 
 ARCH := -march=armv5te -mtune=arm946e-s -mthumb
@@ -31,7 +30,6 @@ CHECKPOINT_PACK := nitrofiles/models/checkpoint.bin
 ROADS_PACK := nitrofiles/city/roads.bin
 ROADBLOCKS_PACK := nitrofiles/city/roadblocks.bin
 HOSPITAL_PACK := nitrofiles/city/hospital.bin
-MISSION_PACK := nitrofiles/missions/campaign.bin
 ROSTER_PACK := nitrofiles/roster/models.bin nitrofiles/roster/rail.bin nitrofiles/roster/spawns.bin
 export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH := $(CURDIR)/source
@@ -45,7 +43,6 @@ export NITRO_CHECKPOINT := $(CURDIR)/$(CHECKPOINT_PACK)
 export NITRO_ROADS := $(CURDIR)/$(ROADS_PACK)
 export NITRO_ROADBLOCKS := $(CURDIR)/$(ROADBLOCKS_PACK)
 export NITRO_HOSPITAL := $(CURDIR)/$(HOSPITAL_PACK)
-export NITRO_MISSION := $(CURDIR)/$(MISSION_PACK)
 export NITRO_ROSTER := $(addprefix $(CURDIR)/,$(ROSTER_PACK))
 export INCLUDE := -I$(LIBNDS)/include
 export LIBPATHS := -L$(LIBNDS)/lib
@@ -53,7 +50,8 @@ export LD := $(CXX)
 export OFILES := $(notdir $(patsubst %.cpp,%.o,$(wildcard source/*.cpp)))
 
 .PHONY: all clean
-all: $(CITY_PACK) $(HUD_PACK) $(AVATAR_PACK) $(WEAPON_FX_PACK) $(MEDKIT_PACK) $(CHECKPOINT_PACK) $(ROADS_PACK) $(ROADBLOCKS_PACK) $(HOSPITAL_PACK) $(MISSION_PACK) $(ROSTER_PACK)
+all: $(CITY_PACK) $(HUD_PACK) $(AVATAR_PACK) $(WEAPON_FX_PACK) $(MEDKIT_PACK) $(CHECKPOINT_PACK) $(ROADS_PACK) $(ROADBLOCKS_PACK) $(HOSPITAL_PACK) $(ROSTER_PACK)
+	@test ! -e nitrofiles/missions || { echo "Use a fresh source folder. Old mission packs would be included in NitroFS."; exit 1; }
 	@test -s nitrofiles/models/char_main_character.bdae || { echo "Missing nitrofiles/models/char_main_character.bdae"; exit 1; }
 	@test -s nitrofiles/models/locomotion.bin || { echo "Build nitrofiles/models/locomotion.bin with tools/bake-avatar.cjs"; exit 1; }
 	@test -s nitrofiles/models/taxi.bin || { echo "Build nitrofiles/models/taxi.bin with tools/bake-car.cjs"; exit 1; }
@@ -86,9 +84,6 @@ $(ROADBLOCKS_PACK): $(ROADS_PACK) nitrofiles/city/world.idx nitrofiles/city/near
 	node tools/bake-roadblocks.cjs "$(CITY_ASSETS)" nitrofiles/city "$@"
 $(HOSPITAL_PACK): nitrofiles/city/world.idx nitrofiles/city/near.bin tools/bake-hospital.cjs tools/road-collision.cjs tools/gmap.cjs tools/world-origin.cjs $(wildcard $(CITY_ASSETS)/mainMenu.gmap)
 	node tools/bake-hospital.cjs "$(CITY_ASSETS)" nitrofiles/city "$@"
-$(MISSION_PACK): $(MISSION_DATA) tools/bake-mission.cjs
-	@mkdir -p nitrofiles/missions
-	node tools/bake-mission.cjs "$<" "$@"
 nitrofiles/roster/models.bin: tools/bake-roster.cjs tools/roster-bdae.cjs tools/character-rig.cjs tools/bdae-source.cjs tools/city-textures.cjs tools/simplify-mesh.cjs tools/gmap.cjs $(wildcard $(CITY_ASSETS)/car_*.bdae $(CITY_ASSETS)/bike_*.bdae $(CITY_ASSETS)/boat_*.bdae $(CITY_ASSETS)/heli_*.bdae $(CITY_ASSETS)/char_*.bdae $(CITY_ASSETS)/metro_*.bdae $(CITY_ASSETS)/gun_*.bdae $(CITY_ASSETS)/anim_ingame.bdae $(CITY_ASSETS)/anim_alligator.bdae $(CITY_ASSETS)/*.tga $(CITY_ASSETS)/collectibles.gmap)
 	@mkdir -p nitrofiles/roster
 	node tools/bake-roster.cjs "$(CITY_ASSETS)" "$@"
@@ -102,6 +97,6 @@ clean:
 else
 $(OUTPUT).nds: $(OUTPUT).elf $(NITRO_CITY) $(NITRO_HUD) $(NITRO_MEDKIT) $(NITRO_CHECKPOINT) $(NITRO_ROADS) $(NITRO_FILES)/models/char_main_character.bdae $(NITRO_FILES)/models/locomotion.bin $(NITRO_FILES)/models/taxi.bin $(NITRO_FILES)/models/civilians.bin $(NITRO_FILES)/models/speedboat.bin $(NITRO_FILES)/models/helicopter.bin $(NITRO_FILES)/models/motorcycle.bin $(NITRO_FILES)/models/police.bin $(NITRO_FILES)/textures/char_all.tga $(NITRO_FILES)/textures/props_alpha_02.tga
 $(OUTPUT).elf: $(OFILES)
-$(OUTPUT).nds: $(NITRO_MISSION) $(NITRO_ROSTER) $(NITRO_WEAPON_FX) $(NITRO_HOSPITAL) $(NITRO_ROADBLOCKS)
+$(OUTPUT).nds: $(NITRO_ROSTER) $(NITRO_WEAPON_FX) $(NITRO_HOSPITAL) $(NITRO_ROADBLOCKS)
 -include $(OFILES:.o=.d)
 endif
